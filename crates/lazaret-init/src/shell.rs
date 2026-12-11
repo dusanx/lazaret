@@ -1,4 +1,5 @@
-//! The program a terminal session runs: a login shell, or tmux attached to a named session.
+//! The program a terminal session runs, as the normal user: a login shell, or tmux attached
+//! to a named session.
 
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
@@ -6,11 +7,11 @@ use std::process::Command;
 
 use rustix::process::{ioctl_tiocsctty, setsid};
 
-use crate::{Context, Res};
+use crate::{Context, Res, user};
 
 const SHELL: &str = "/bin/bash";
 const TMUX: &str = "/usr/bin/tmux";
-const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 // Fixed for now; later the host can tell us its own.
 const TERM: &str = "xterm-256color";
 
@@ -31,11 +32,15 @@ pub fn command(tty: OwnedFd, tmux: Option<&str>) -> Res<Command> {
         }
     };
     cmd.env_clear()
-        .env("HOME", "/root")
+        .env("HOME", user::HOME)
+        .env("USER", user::NAME)
+        .env("LOGNAME", user::NAME)
         .env("SHELL", SHELL)
         .env("TERM", TERM)
         .env("PATH", PATH)
-        .current_dir("/root")
+        .current_dir(user::HOME)
+        .uid(user::UID)
+        .gid(user::GID)
         .stdin(tty.try_clone().ctx("dup terminal fd")?)
         .stdout(tty.try_clone().ctx("dup terminal fd")?)
         .stderr(tty);

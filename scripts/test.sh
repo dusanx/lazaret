@@ -15,8 +15,9 @@ step "Unit tests"
 cargo test --locked --workspace --quiet
 step "Script syntax"
 for f in scripts/*.sh; do bash -n "$f"; done
+for f in scripts/guest/*.sh; do sh -n "$f"; done
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/*.sh
+    shellcheck -x -S warning scripts/*.sh scripts/guest/*.sh
 else
     info "shellcheck not installed; skipped"
 fi

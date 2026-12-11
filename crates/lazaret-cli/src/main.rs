@@ -1,6 +1,7 @@
 //! The `lazaret` command.
 
 mod attach;
+mod filter;
 mod hybrid_vsock;
 
 use std::path::Path;

@@ -58,7 +58,7 @@ $(DOWNLOADS_READY): scripts/downloads.txt scripts/fetch.sh
 	@scripts/fetch.sh
 	@touch $@
 
-$(BASE): $(BUILDENV_INPUTS) scripts/build-base.sh
+$(BASE): $(BUILDENV_INPUTS) scripts/build-base.sh scripts/guest/customize-base.sh
 	@scripts/build-base.sh
 
 $(INITRAMFS): $(BUILDENV_INPUTS) scripts/build-initramfs.sh $(RUST_SOURCES)

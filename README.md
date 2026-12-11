@@ -8,15 +8,20 @@ held and inspected before anything entered port. The VM is the quarantine; what 
 inspected.
 
 > **Status: experimental, early development.** Today Lazaret boots a VM and gives you terminals
-> in it. There is no network access, no agent and no file exchange yet, and guest terminal output
-> is not yet filtered. Don't rely on it for security yet.
+> in it. There is no network access, no agent and no file exchange yet. Don't rely on it for
+> security yet.
 
 ## What works today
 
 - A VM that boots in well under a second (Cloud Hypervisor on KVM), with **no network card at all**.
 - A read-only Debian base, a fresh writable layer on every boot, and a persistent home disk.
+- Sessions run as a normal user (`user`, home `/home/user` on the persistent disk) with
+  passwordless `sudo`: root inside the VM is not a security boundary, the VM is.
 - A small Rust init (PID 1) that serves terminal sessions and shutdown over vsock.
 - `make attach` (tmux, survives disconnects) and `make shell` (like ssh) from the host.
+- Guest terminal output is filtered: colours and cursor control pass; clipboard writes,
+  notifications, links, titles and other escapes that reach outside the terminal are dropped.
+  `LAZARET_FILTER_LOG=<file>` records what was dropped.
 - Reproducible images: the same inputs give byte-identical base and init images.
 
 ## Design in a few lines

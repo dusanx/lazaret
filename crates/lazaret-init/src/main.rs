@@ -8,6 +8,7 @@ mod mounts;
 mod power;
 mod shell;
 mod terminal;
+mod user;
 mod vsock;
 
 use std::fmt::Display;
@@ -55,6 +56,9 @@ fn run() -> Res<()> {
     let home = disks::find_by_label("lazaret-home")?;
     mounts::root(&base, &scratch, &home)?;
     mounts::switch_root()?;
+    if let Err(e) = user::ensure_home() {
+        println!("lazaret-init: {e}");
+    }
 
     let control = vsock::listen_on(CONTROL_PORT)?;
     let terminal = vsock::listen_on(TERMINAL_PORT)?;

@@ -1,7 +1,5 @@
-//! An interactive terminal session in the guest.
-//!
-//! Guest output is written to the local terminal unfiltered for now; filtering
-//! host-affecting escape sequences (I13) is a planned milestone.
+//! An interactive terminal session in the guest. Guest output is filtered (I13);
+//! LAZARET_FILTER_LOG=<file> records what the filter drops.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -14,6 +12,7 @@ use std::time::Duration;
 use lazaret_proto::{Frame, MAX_PAYLOAD, TERMINAL_PORT, read_frame, write_frame};
 use rustix::termios::{OptionalActions, Termios, isatty, tcgetattr, tcgetwinsize, tcsetattr};
 
+use crate::filter::Filter;
 use crate::hybrid_vsock;
 
 const RESIZE_POLL: Duration = Duration::from_millis(250);
@@ -41,7 +40,7 @@ pub fn run(socket: &Path, tmux: Option<String>) -> Result<ExitCode, String> {
         thread::spawn(move || forward_resizes(&writer));
     }
 
-    let status = guest_to_stdout(conn);
+    let status = guest_to_stdout(conn, filter_log()?);
     drop(raw);
     match status {
         Ok(Some(code)) => Ok(ExitCode::from(code.clamp(0, 255) as u8)),
@@ -50,13 +49,32 @@ pub fn run(socket: &Path, tmux: Option<String>) -> Result<ExitCode, String> {
     }
 }
 
-/// Writes guest output until the session ends; returns the shell's exit status.
-fn guest_to_stdout(mut conn: UnixStream) -> Result<Option<i32>, String> {
+fn filter_log() -> Result<Option<Box<dyn Write + Send>>, String> {
+    let Some(path) = std::env::var_os("LAZARET_FILTER_LOG") else {
+        return Ok(None);
+    };
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("open {}: {e}", Path::new(&path).display()))?;
+    Ok(Some(Box::new(io::LineWriter::new(file))))
+}
+
+/// Writes filtered guest output until the session ends; returns the shell's exit status.
+fn guest_to_stdout(
+    mut conn: UnixStream,
+    log: Option<Box<dyn Write + Send>>,
+) -> Result<Option<i32>, String> {
     let mut stdout = io::stdout().lock();
+    let mut filter = Filter::new(log);
+    let mut out = Vec::with_capacity(MAX_PAYLOAD);
     loop {
         match read_frame(&mut conn) {
             Ok(Some(Frame::Data(bytes))) => {
-                stdout.write_all(&bytes).map_err(|e| e.to_string())?;
+                out.clear();
+                filter.push(&bytes, &mut out);
+                stdout.write_all(&out).map_err(|e| e.to_string())?;
                 stdout.flush().map_err(|e| e.to_string())?;
             }
             Ok(Some(Frame::Exit(code))) => return Ok(Some(code)),

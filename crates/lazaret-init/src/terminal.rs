@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use lazaret_proto::{Frame, read_frame, write_frame};
+use rustix::fs::{Gid, Uid, fchown};
 use rustix::net::{Shutdown, shutdown};
 use rustix::process::{Pid, Signal};
 use rustix::pty::{OpenptFlags, ioctl_tiocgptpeer, openpt, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
 
-use crate::{Context, Res, children, shell, vsock};
+use crate::{Context, Res, children, shell, user, vsock};
 
 const READ_BUF: usize = 16 * 1024;
 
@@ -45,6 +46,13 @@ fn session(mut conn: File) -> Res<()> {
     let master = openpt(flags).ctx("open pty")?;
     unlockpt(&master).ctx("unlock pty")?;
     let slave = ioctl_tiocgptpeer(&master, flags).ctx("open pty peer")?;
+    // The session's user owns its terminal (devpts already sets group tty, mode 0620).
+    fchown(
+        &slave,
+        Some(Uid::from_raw(user::UID)),
+        Some(Gid::from_raw(user::TTY_GID)),
+    )
+    .ctx("chown pty")?;
     set_size(&master, cols, rows)?;
 
     let mut cmd = shell::command(slave, tmux.as_deref())?;
