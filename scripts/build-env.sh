@@ -4,6 +4,7 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 
+[ -f "$DEBIAN_ROOTFS" ] || die "missing $DEBIAN_ROOTFS; run 'make build'."
 step "Creating the Debian build environment"
 remove_tree "$BUILDENV"
 mkdir -p "$BUILDENV"
@@ -25,8 +26,10 @@ EOF
 # Snapshot Release files are past their expiry date; signatures are still checked.
 echo 'Acquire::Check-Valid-Until "false";' > "$BUILDENV/etc/apt/apt.conf.d/99snapshot"
 
-in_buildenv "
+chroot_buildenv "
     apt-get update -q
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
         mmdebstrap e2fsprogs libarchive13t64 gpg cpio
+    apt-get clean
 "
+touch "$BUILDENV/.ready"

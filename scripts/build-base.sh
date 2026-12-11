@@ -8,6 +8,7 @@ PACKAGES=tmux,less,procps,ca-certificates,mount
 IMAGE_SIZE=1G
 FS_UUID=6c617a61-7265-7400-0000-000000000001
 
+ensure_buildenv
 step "Building the Debian base image (downloads packages; takes a minute or two)"
 in_buildenv "
     set -o pipefail

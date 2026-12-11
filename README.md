@@ -51,7 +51,9 @@ make stop       # power off (or Ctrl-C in the 'make start' terminal)
 ```
 
 Run `make` to see all targets. Downloads, images and the VM's disks live in `~/.cache/lazaret`
-(set `LAZARET_CACHE` to change it); `make distclean` removes all of it.
+(set `LAZARET_CACHE` to change it); `make distclean` removes all of it. The build environment
+is removed after each build and recreated when an image needs rebuilding; set
+`LAZARET_KEEP_BUILDENV=1` to keep it while you work on the code.
 
 ### What the build needs and does
 
@@ -70,6 +72,13 @@ Run `make` to see all targets. Downloads, images and the VM's disks live in `~/.
   detects this and shows the fix.
 - The `make` targets and `scripts/` are interim tooling; building images and running VMs will
   move into the `lazaret` binary.
+
+## Development
+
+`make test` runs what CI would: formatting, clippy for the host and the guest target, unit tests,
+and checks of the scripts (with shellcheck, if installed).
+
+To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Layout
 

@@ -9,22 +9,18 @@ STOP_TIMEOUT=10
 if vm_running; then
     die "the VM is already running (pid $(cat "$PID_FILE")). Use 'make attach', or 'make stop' first."
 fi
-for f in "$CH" "$KERNEL" "$BASE_IMG" "$INITRAMFS" "$LAZARET_BIN"; do
+for f in "$CH" "$KERNEL" "$BASE_IMG" "$INITRAMFS" "$SCRATCH_TEMPLATE" "$HOME_TEMPLATE" "$LAZARET_BIN"; do
     [ -f "$f" ] || die "missing $f; run 'make start' (it builds everything first)."
 done
 
 step "Preparing disks"
 # Scratch (the writable layer over the base) is new on every boot; home is created once and kept.
-in_buildenv "
-    rm -f /vm/scratch.ext4
-    truncate -s 4G /vm/scratch.ext4
-    mke2fs -q -t ext4 -L lazaret-scratch -E root_owner=0:0 /vm/scratch.ext4
-    if [ ! -f /vm/home.ext4 ]; then
-        truncate -s 4G /vm/home.ext4.new
-        mke2fs -q -t ext4 -L lazaret-home -E root_owner=0:0 /vm/home.ext4.new
-        mv /vm/home.ext4.new /vm/home.ext4
-    fi
-"
+mkdir -p "$VM_DIR"
+cp --sparse=always "$SCRATCH_TEMPLATE" "$VM_DIR/scratch.ext4"
+if [ ! -f "$VM_DIR/home.ext4" ]; then
+    cp --sparse=always "$HOME_TEMPLATE" "$VM_DIR/home.ext4.new"
+    mv "$VM_DIR/home.ext4.new" "$VM_DIR/home.ext4"
+fi
 
 step "Starting the VM"
 rm -f "$VSOCK_SOCKET" "$SERIAL_LOG"

@@ -1,8 +1,11 @@
-# Shared settings and helpers for the dev scripts. Source it, don't run it.
+# shellcheck shell=bash disable=SC2034
+# Shared settings and helpers for the dev scripts. Source it, don't run it (so its variables look unused to shellcheck).
 #
 # Everything built or downloaded lives in $LAZARET_CACHE (default ~/.cache/lazaret),
 # outside the repository: the build environment holds files owned by mapped user ids,
 # which plain rm or git clean cannot remove (use 'make clean' or 'make distclean').
+# The build environment is created on demand and removed after a successful build,
+# unless LAZARET_KEEP_BUILDENV=1.
 
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 SCRIPTS_DIR=$REPO_DIR/scripts
@@ -21,6 +24,8 @@ SNAPSHOT_EPOCH=$(date -u -d 2026-11-23 +%s)
 
 BASE_IMG=$OUT_DIR/base.ext4
 INITRAMFS=$OUT_DIR/initramfs.cpio
+SCRATCH_TEMPLATE=$OUT_DIR/scratch-template.ext4
+HOME_TEMPLATE=$OUT_DIR/home-template.ext4
 LAZARET_BIN=$CARGO_TARGET/release/lazaret
 VSOCK_SOCKET=$VM_DIR/vsock.sock
 SERIAL_LOG=$VM_DIR/serial.log
@@ -44,8 +49,21 @@ in_userns() {
     unshare --map-root-user --map-auto --mount --pid --fork bash -euc "$1"
 }
 
-# Run a shell command inside the build environment (chroot), with $OUT_DIR at /out and $VM_DIR at /vm.
+# Run a shell command inside the build environment (chroot), with $OUT_DIR at /out and $VM_DIR
+# at /vm. Creates the build environment first if needed.
 in_buildenv() {
+    ensure_buildenv
+    chroot_buildenv "$1"
+}
+
+ensure_buildenv() {
+    if [ ! -f "$BUILDENV/.ready" ]; then
+        "$SCRIPTS_DIR/build-env.sh"
+    fi
+}
+
+# Like in_buildenv, without creating it first (used by build-env.sh itself).
+chroot_buildenv() {
     mkdir -p "$OUT_DIR" "$VM_DIR"
     in_userns "
         mount --bind '$BUILDENV' '$BUILDENV'
