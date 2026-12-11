@@ -1,0 +1,16 @@
+[package]
+name = "lazaret-init"
+description = "PID 1 inside the Lazaret guest VM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+lazaret-proto.workspace = true
+rustix = { workspace = true, features = ["fs", "mount", "net", "process", "pty", "stdio", "system", "termios"] }
+
+[lints]
+workspace = true

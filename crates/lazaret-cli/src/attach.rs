@@ -1,0 +1,147 @@
+//! An interactive terminal session in the guest.
+//!
+//! Guest output is written to the local terminal unfiltered for now; filtering
+//! host-affecting escape sequences (I13) is a planned milestone.
+
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::Duration;
+
+use lazaret_proto::{Frame, MAX_PAYLOAD, TERMINAL_PORT, read_frame, write_frame};
+use rustix::termios::{OptionalActions, Termios, isatty, tcgetattr, tcgetwinsize, tcsetattr};
+
+use crate::hybrid_vsock;
+
+const RESIZE_POLL: Duration = Duration::from_millis(250);
+
+/// The terminal settings to restore, also from the panic hook.
+static SAVED: OnceLock<Termios> = OnceLock::new();
+
+/// Opens a session running a login shell, or attached to tmux session `tmux`.
+pub fn run(socket: &Path, tmux: Option<String>) -> Result<ExitCode, String> {
+    if !isatty(io::stdin()) {
+        return Err("attach needs a terminal".into());
+    }
+    let mut conn = hybrid_vsock::connect(socket, TERMINAL_PORT)?;
+    let (cols, rows) = size();
+    write_frame(&mut conn, &Frame::Open { cols, rows, tmux })
+        .map_err(|e| format!("open session: {e}"))?;
+    let writer = Arc::new(Mutex::new(conn.try_clone().map_err(|e| e.to_string())?));
+    let raw = RawMode::enter()?;
+    {
+        let writer = Arc::clone(&writer);
+        thread::spawn(move || stdin_to_guest(&writer));
+    }
+    {
+        let writer = Arc::clone(&writer);
+        thread::spawn(move || forward_resizes(&writer));
+    }
+
+    let status = guest_to_stdout(conn);
+    drop(raw);
+    match status {
+        Ok(Some(code)) => Ok(ExitCode::from(code.clamp(0, 255) as u8)),
+        Ok(None) => Err("connection closed by the guest".into()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes guest output until the session ends; returns the shell's exit status.
+fn guest_to_stdout(mut conn: UnixStream) -> Result<Option<i32>, String> {
+    let mut stdout = io::stdout().lock();
+    loop {
+        match read_frame(&mut conn) {
+            Ok(Some(Frame::Data(bytes))) => {
+                stdout.write_all(&bytes).map_err(|e| e.to_string())?;
+                stdout.flush().map_err(|e| e.to_string())?;
+            }
+            Ok(Some(Frame::Exit(code))) => return Ok(Some(code)),
+            Ok(Some(other)) => return Err(format!("unexpected frame from guest: {other:?}")),
+            Ok(None) => return Ok(None),
+            Err(e) => return Err(format!("reading from guest: {e}")),
+        }
+    }
+}
+
+fn stdin_to_guest(writer: &Mutex<UnixStream>) {
+    let mut stdin = io::stdin().lock();
+    let mut buf = vec![0u8; MAX_PAYLOAD];
+    loop {
+        match stdin.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                if !send(writer, &Frame::Data(buf[..n].to_vec())) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Polls the window size instead of handling SIGWINCH, which needs no signal handler.
+fn forward_resizes(writer: &Mutex<UnixStream>) {
+    let mut last = size();
+    loop {
+        thread::sleep(RESIZE_POLL);
+        let now = size();
+        if now != last {
+            last = now;
+            if !send(
+                writer,
+                &Frame::Resize {
+                    cols: now.0,
+                    rows: now.1,
+                },
+            ) {
+                return;
+            }
+        }
+    }
+}
+
+fn send(writer: &Mutex<UnixStream>, frame: &Frame) -> bool {
+    let mut conn = writer.lock().unwrap_or_else(|e| e.into_inner());
+    write_frame(&mut *conn, frame).is_ok()
+}
+
+fn size() -> (u16, u16) {
+    tcgetwinsize(io::stdout())
+        .map(|w| (w.ws_col, w.ws_row))
+        .unwrap_or((80, 24))
+}
+
+/// Puts the local terminal in raw mode and restores it on drop (and on panic).
+struct RawMode;
+
+impl RawMode {
+    fn enter() -> Result<RawMode, String> {
+        let saved = tcgetattr(io::stdin()).map_err(|e| format!("read terminal settings: {e}"))?;
+        let mut raw = saved.clone();
+        raw.make_raw();
+        let _ = SAVED.set(saved);
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore();
+            previous(info);
+        }));
+        tcsetattr(io::stdin(), OptionalActions::Now, &raw)
+            .map_err(|e| format!("set raw mode: {e}"))?;
+        Ok(RawMode)
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        restore();
+    }
+}
+
+fn restore() {
+    if let Some(saved) = SAVED.get() {
+        let _ = tcsetattr(io::stdin(), OptionalActions::Now, saved);
+    }
+}

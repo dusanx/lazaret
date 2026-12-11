@@ -1,0 +1,20 @@
+[package]
+name = "lazaret-cli"
+description = "The lazaret command"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "lazaret"
+path = "src/main.rs"
+
+[dependencies]
+lazaret-proto.workspace = true
+rustix = { workspace = true, features = ["termios"] }
+
+[lints]
+workspace = true

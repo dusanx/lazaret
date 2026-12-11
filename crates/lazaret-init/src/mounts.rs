@@ -1,0 +1,123 @@
+//! The guest mount layout and the switch from the initramfs to the overlay root.
+
+use std::ffi::CStr;
+use std::fs;
+use std::path::Path;
+
+use rustix::mount::{MountFlags, mount, mount_move};
+use rustix::process::{chdir, chroot};
+
+use crate::{Context, Res};
+
+const NEWROOT: &str = "/newroot";
+const OVERLAY_OPTIONS: &CStr = c"lowerdir=/lower,upperdir=/scratch/upper,workdir=/scratch/work";
+
+fn mount_fs(
+    source: impl AsRef<Path>,
+    target: &str,
+    fstype: &str,
+    flags: MountFlags,
+    data: Option<&CStr>,
+) -> Res<()> {
+    let source = source.as_ref();
+    fs::create_dir_all(target).ctx(&format!("create {target}"))?;
+    mount(source, target, fstype, flags, data).ctx(&format!(
+        "mount {} ({fstype}) on {target}",
+        source.display()
+    ))
+}
+
+fn mount_dev_proc_sys(prefix: &str) -> [(String, &'static str, MountFlags); 3] {
+    [
+        (
+            format!("{prefix}/proc"),
+            "proc",
+            MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
+        ),
+        (
+            format!("{prefix}/sys"),
+            "sysfs",
+            MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
+        ),
+        (format!("{prefix}/dev"), "devtmpfs", MountFlags::NOSUID),
+    ]
+}
+
+/// Mounts /proc, /sys and /dev in the initramfs.
+pub fn early() -> Res<()> {
+    for (target, fstype, flags) in mount_dev_proc_sys("") {
+        mount_fs(fstype, &target, fstype, flags, None)?;
+    }
+    Ok(())
+}
+
+/// Builds the new root: read-only base under a scratch overlay, home on its own disk.
+pub fn root(base: &Path, scratch: &Path, home: &Path) -> Res<()> {
+    // noload: never replay a journal on the read-only base.
+    mount_fs(base, "/lower", "ext4", MountFlags::RDONLY, Some(c"noload"))?;
+    mount_fs(scratch, "/scratch", "ext4", MountFlags::empty(), None)?;
+    for dir in ["/scratch/upper", "/scratch/work"] {
+        fs::create_dir_all(dir).ctx(&format!("create {dir}"))?;
+    }
+    mount_fs(
+        "overlay",
+        NEWROOT,
+        "overlay",
+        MountFlags::empty(),
+        Some(OVERLAY_OPTIONS),
+    )?;
+    mount_fs(
+        home,
+        &format!("{NEWROOT}/home"),
+        "ext4",
+        MountFlags::NOSUID | MountFlags::NODEV,
+        None,
+    )?;
+    Ok(())
+}
+
+/// Moves the early mounts into the new root, adds the runtime mounts and makes it `/`.
+pub fn switch_root() -> Res<()> {
+    for ((from, _, _), (to, _, _)) in mount_dev_proc_sys("")
+        .into_iter()
+        .zip(mount_dev_proc_sys(NEWROOT))
+    {
+        mount_move(&from, &to).ctx(&format!("move {from} to {to}"))?;
+    }
+
+    let nosuid_nodev = MountFlags::NOSUID | MountFlags::NODEV;
+    mount_fs(
+        "devpts",
+        &format!("{NEWROOT}/dev/pts"),
+        "devpts",
+        MountFlags::NOSUID | MountFlags::NOEXEC,
+        Some(c"gid=5,mode=620,ptmxmode=666"),
+    )?;
+    mount_fs(
+        "tmpfs",
+        &format!("{NEWROOT}/dev/shm"),
+        "tmpfs",
+        nosuid_nodev,
+        Some(c"mode=1777"),
+    )?;
+    mount_fs(
+        "tmpfs",
+        &format!("{NEWROOT}/run"),
+        "tmpfs",
+        nosuid_nodev,
+        Some(c"mode=755"),
+    )?;
+    mount_fs(
+        "tmpfs",
+        &format!("{NEWROOT}/tmp"),
+        "tmpfs",
+        nosuid_nodev,
+        Some(c"mode=1777"),
+    )?;
+
+    chdir(NEWROOT).ctx("chdir to new root")?;
+    mount_move(".", "/").ctx("move new root to /")?;
+    chroot(".").ctx("chroot to new root")?;
+    chdir("/").ctx("chdir to /")?;
+    Ok(())
+}
