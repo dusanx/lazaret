@@ -488,3 +488,15 @@ fn guest_removes_a_folder_with_a_repo_that_came_from_the_host() {
     host.stop();
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn mkdirs_notes_only_what_it_made() {
+    let base = dir("mkdirs");
+    fs::create_dir_all(base.join("a/b")).unwrap();
+    let root = Root::open(&base, None).unwrap();
+    let mut made = Vec::new();
+    root.mkdirs_noting(b"a/b/c/d", &mut made).unwrap();
+    assert_eq!(made, vec![b"a/b/c".to_vec(), b"a/b/c/d".to_vec()]);
+    assert!(base.join("a/b/c/d").is_dir());
+    let _ = fs::remove_dir_all(&base);
+}

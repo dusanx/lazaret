@@ -88,6 +88,7 @@ fn run() -> Res<()> {
     let proxy = net::listen_proxy()?;
     thread::spawn(move || net::serve_proxy(proxy));
 
+    maps::remove_made_folders();
     let maps_disk = maps::mount_disk();
     let sync = vsock::listen_on(SYNC_PORT)?;
     thread::spawn(move || maps::serve(sync, maps_disk));

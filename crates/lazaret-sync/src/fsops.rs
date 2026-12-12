@@ -122,10 +122,20 @@ impl Root {
 
     /// Makes the directory `rel` and its parents as needed; opens it.
     pub fn mkdirs(&self, rel: &[u8]) -> Result<OwnedFd, Errno> {
+        self.mkdirs_noting(rel, &mut Vec::new())
+    }
+
+    /// Like `mkdirs`; adds the directories it made to `made`, parents first.
+    pub fn mkdirs_noting(&self, rel: &[u8], made: &mut Vec<Vec<u8>>) -> Result<OwnedFd, Errno> {
         let mut fd = self.dir(b"")?;
+        let mut at = 0;
         for name in rel.split(|&b| b == b'/') {
+            at += name.len() + usize::from(at > 0);
             match mkdirat(&fd, name, Mode::from_raw_mode(0o755)) {
-                Ok(()) => self.own(&fd, name),
+                Ok(()) => {
+                    self.own(&fd, name);
+                    made.push(rel[..at].to_vec());
+                }
                 Err(e) if e == Errno::EXIST => {}
                 Err(e) => return Err(e),
             }

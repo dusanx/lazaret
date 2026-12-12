@@ -114,7 +114,8 @@ start = true            # sync at every start; otherwise: lazaret start work --m
 
 - At start, the host folder is copied into the guest. After that, changes on either side reach
   the other within a second or two. When the machine stops, the guest sends its last changes
-  first. While a folder is not synced, its guest path is empty.
+  first. Guest folders made for a map are removed at the next start if still empty; folders
+  that were already there stay.
 - Deletes sync too: a file deleted in the guest is deleted on the host. A synced folder is a
   working copy; keep your real repository and backups elsewhere.
 - If a file changed on both sides, the host's version stays and the guest's is saved next to it

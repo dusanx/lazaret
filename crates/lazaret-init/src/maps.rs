@@ -18,10 +18,59 @@ use rustix::mount::{MountFlags, mount, mount_bind};
 use crate::{Context, Res, disks, user, vsock};
 
 const MAPS_ROOT: &str = "/run/lazaret/maps";
+/// Guest folders made for maps (under home, NUL separated), removed at the next boot.
+/// On the home disk, outside the user's home.
+const MADE_LIST: &str = "/home/.lazaret-made";
 /// How long power off waits for the host while nothing moves.
 const FLUSH_QUIET: Duration = Duration::from_secs(30);
 
 static SYNC: OnceLock<Mutex<Option<engine::Sync>>> = OnceLock::new();
+static MADE: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Removes the guest folders made for the last run's maps, deepest first, where still empty.
+/// Folders that were there before are never on the list. Call before maps are mounted.
+pub fn remove_made_folders() {
+    let Ok(text) = fs::read(MADE_LIST) else {
+        return;
+    };
+    let mut made: Vec<&[u8]> = text
+        .split(|&b| b == 0)
+        .filter(|p| spath::valid(p))
+        .collect();
+    made.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    if let Ok(home) = Root::open(Path::new(user::HOME), None) {
+        for p in made {
+            if let Ok((dir, name)) = home.parent(p, false)
+                && home.rmdir(&dir, name).is_ok()
+            {
+                println!(
+                    "lazaret-init: removed {}/{} (made for a map)",
+                    user::HOME,
+                    show(p)
+                );
+            }
+        }
+    }
+    if let Err(e) = fs::remove_file(MADE_LIST) {
+        println!("lazaret-init: {MADE_LIST}: {e}");
+    }
+}
+
+/// Adds folders to the list, written before they are used.
+fn note_made(new: Vec<Vec<u8>>) -> Res<()> {
+    if new.is_empty() {
+        return Ok(());
+    }
+    let mut made = MADE.lock().map_err(|_| "made list lock".to_string())?;
+    for p in new {
+        if !made.contains(&p) {
+            made.push(p);
+        }
+    }
+    let tmp = format!("{MADE_LIST}.new");
+    fs::write(&tmp, made.join(&0u8)).ctx(&tmp)?;
+    fs::rename(&tmp, MADE_LIST).ctx(MADE_LIST)
+}
 
 /// Mounts the maps disk if the host attached one.
 pub fn mount_disk() -> bool {
@@ -174,9 +223,10 @@ fn prepare(i: usize, guest: &[u8]) -> Res<(Root, PathBuf, Vec<u8>)> {
 fn guest_folder(rel: &[u8]) -> Res<OwnedFd> {
     let shown = format!("{}/{}", user::HOME, show(rel));
     let home = Root::open(Path::new(user::HOME), Some((user::UID, user::GID))).ctx(user::HOME)?;
-    let dir = home
-        .mkdirs(rel)
-        .map_err(|e| format!("{shown} must be a folder, without symlinks: {e}"))?;
+    let mut made = Vec::new();
+    let dir = home.mkdirs_noting(rel, &mut made);
+    note_made(made)?;
+    let dir = dir.map_err(|e| format!("{shown} must be a folder, without symlinks: {e}"))?;
     if !home.list(&dir).ctx(&shown)?.is_empty() {
         return Err(format!(
             "{shown} is not empty in the guest; move its contents away first"
