@@ -21,27 +21,17 @@ const TERM: &str = "xterm-256color";
 pub fn command(tty: OwnedFd, tmux: Option<&str>) -> Res<Command> {
     let mut cmd = match tmux {
         None => {
-            let mut c = Command::new(SHELL);
+            let mut c = as_user(SHELL);
             c.arg("-l");
             c
         }
         Some(name) => {
-            let mut c = Command::new(TMUX);
+            let mut c = as_user(TMUX);
             c.args(["new-session", "-A", "-s", name]);
             c
         }
     };
-    cmd.env_clear()
-        .env("HOME", user::HOME)
-        .env("USER", user::NAME)
-        .env("LOGNAME", user::NAME)
-        .env("SHELL", SHELL)
-        .env("TERM", TERM)
-        .env("PATH", PATH)
-        .current_dir(user::HOME)
-        .uid(user::UID)
-        .gid(user::GID)
-        .stdin(tty.try_clone().ctx("dup terminal fd")?)
+    cmd.stdin(tty.try_clone().ctx("dup terminal fd")?)
         .stdout(tty.try_clone().ctx("dup terminal fd")?)
         .stderr(tty);
 
@@ -56,4 +46,86 @@ pub fn command(tty: OwnedFd, tmux: Option<&str>) -> Res<Command> {
         });
     }
     Ok(cmd)
+}
+
+/// Names of the user's tmux sessions (none if no tmux server runs).
+pub fn tmux_sessions() -> Vec<String> {
+    let mut cmd = as_user(TMUX);
+    cmd.args(["list-sessions", "-F", "#{session_name}"]);
+    match crate::children::output(&mut cmd, "tmux list-sessions", 64 * 1024) {
+        Ok((0, out)) => String::from_utf8_lossy(&out)
+            .lines()
+            .filter(|n| lazaret_proto::valid_session_name(n))
+            .take(lazaret_proto::MAX_SESSIONS)
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `program` set up to run as the normal user, in its home, with its environment.
+fn as_user(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_clear()
+        .env("HOME", user::HOME)
+        .env("USER", user::NAME)
+        .env("LOGNAME", user::NAME)
+        .env("SHELL", SHELL)
+        .env("TERM", TERM)
+        .env("PATH", PATH)
+        .envs(proxy_env())
+        .current_dir(user::HOME);
+    // Not Command::uid: it drops all supplementary groups (docker, kvm, ...).
+    let groups = user_groups();
+    // Plain syscalls only, in the forked child, which has a single thread.
+    #[allow(unsafe_code)]
+    unsafe {
+        cmd.pre_exec(move || {
+            use rustix::process::{Gid, Uid};
+            use rustix::thread::{set_thread_groups, set_thread_res_gid, set_thread_res_uid};
+            let (uid, gid) = (Uid::from_raw(user::UID), Gid::from_raw(user::GID));
+            set_thread_groups(&groups)?;
+            set_thread_res_gid(gid, gid, gid)?;
+            set_thread_res_uid(uid, uid, uid)?;
+            Ok(())
+        });
+    }
+    cmd
+}
+
+/// The user's supplementary groups, from /etc/group.
+fn user_groups() -> Vec<rustix::process::Gid> {
+    let text = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    let mut gids: Vec<u32> = text
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split(':');
+            let (_, _, gid, members) = (f.next()?, f.next()?, f.next()?, f.next()?);
+            members
+                .split(',')
+                .any(|m| m == user::NAME)
+                .then(|| gid.parse().ok())
+                .flatten()
+        })
+        .collect();
+    gids.push(user::GID);
+    gids.sort_unstable();
+    gids.dedup();
+    gids.into_iter()
+        .map(rustix::process::Gid::from_raw)
+        .collect()
+}
+
+/// Proxy settings for proxy-aware tools (the base image sets the same in /etc/profile.d).
+fn proxy_env() -> [(&'static str, String); 6] {
+    let proxy = format!("http://{}", crate::net::PROXY_ADDR);
+    let local = "localhost,127.0.0.1,::1".to_string();
+    [
+        ("http_proxy", proxy.clone()),
+        ("https_proxy", proxy.clone()),
+        ("HTTP_PROXY", proxy.clone()),
+        ("HTTPS_PROXY", proxy),
+        ("no_proxy", local.clone()),
+        ("NO_PROXY", local),
+    ]
 }

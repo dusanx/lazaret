@@ -5,7 +5,8 @@
 //! not been reaped and cannot have been reused, which makes `signal` safe.
 
 use std::collections::BTreeMap;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -21,19 +22,39 @@ static WATCHED: Mutex<BTreeMap<i32, Sender<i32>>> = Mutex::new(BTreeMap::new());
 static SPAWNED: Condvar = Condvar::new();
 
 fn watched() -> MutexGuard<'static, BTreeMap<i32, Sender<i32>>> {
-    // A panic aborts the whole process, so the lock can't be poisoned in a way that matters.
+    // A panic powers the guest off (or aborts, in release builds): poisoning never matters.
     WATCHED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Starts `cmd`; the receiver gets its exit status (128 + signal if killed).
 pub fn spawn_watched(cmd: &mut Command, what: &str) -> Res<(Pid, Receiver<i32>)> {
+    let (child, rx) = spawn(cmd, what)?;
+    Ok((Pid::from_child(&child), rx))
+}
+
+/// Runs `cmd` to the end; returns its exit status and at most `limit` bytes of its output.
+pub fn output(cmd: &mut Command, what: &str, limit: u64) -> Res<(i32, Vec<u8>)> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let (mut child, rx) = spawn(cmd, what)?;
+    let mut out = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        // Dropping the pipe after `limit` bytes stops a child that writes more.
+        let _ = stdout.take(limit).read_to_end(&mut out);
+    }
+    let status = rx.recv().ctx(what)?;
+    Ok((status, out))
+}
+
+fn spawn(cmd: &mut Command, what: &str) -> Res<(std::process::Child, Receiver<i32>)> {
     let mut map = watched();
     let child = cmd.spawn().ctx(what)?;
     let pid = Pid::from_child(&child);
     let (tx, rx) = channel();
     map.insert(pid.as_raw_nonzero().get(), tx);
     SPAWNED.notify_one();
-    Ok((pid, rx))
+    Ok((child, rx))
 }
 
 /// Sends `sig` to a watched child, unless it has already exited.
@@ -56,7 +77,7 @@ pub fn reap_forever() -> ! {
                     map = SPAWNED.wait(map).unwrap_or_else(|e| e.into_inner());
                 }
                 drop(map);
-                // Only reachable if a child exists that waitid did not see; avoid spinning.
+                // A child may have been spawned since waitid; wait a moment and retry.
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {

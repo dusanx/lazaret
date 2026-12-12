@@ -13,7 +13,9 @@ LAZARET_CACHE=${LAZARET_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lazaret}
 DOWNLOADS=$LAZARET_CACHE/downloads
 BUILDENV=$LAZARET_CACHE/buildenv
 OUT_DIR=$LAZARET_CACHE/out
-VM_DIR=$LAZARET_CACHE/vm
+# What the lazaret command reads: runtime/ (hypervisor, kernel, initramfs) and bases/<sha256>.ext4.
+RUNTIME_DIR=$LAZARET_CACHE/runtime
+BASES_DIR=$LAZARET_CACHE/bases
 CARGO_TARGET=${CARGO_TARGET_DIR:-$REPO_DIR/target}
 
 CH=$DOWNLOADS/cloud-hypervisor-v55.0-static
@@ -24,12 +26,7 @@ SNAPSHOT_EPOCH=$(date -u -d 2026-11-23 +%s)
 
 BASE_IMG=$OUT_DIR/base.ext4
 INITRAMFS=$OUT_DIR/initramfs.cpio
-SCRATCH_TEMPLATE=$OUT_DIR/scratch-template.ext4
-HOME_TEMPLATE=$OUT_DIR/home-template.ext4
-LAZARET_BIN=$CARGO_TARGET/release/lazaret
-VSOCK_SOCKET=$VM_DIR/vsock.sock
-SERIAL_LOG=$VM_DIR/serial.log
-PID_FILE=$VM_DIR/vm.pid
+BASE_SUM=$OUT_DIR/base.sha256
 
 if [ -t 1 ]; then
     BOLD=$'\e[1m' RED=$'\e[31m' GREEN=$'\e[32m' YELLOW=$'\e[33m' RESET=$'\e[0m'
@@ -49,8 +46,8 @@ in_userns() {
     unshare --map-root-user --map-auto --mount --pid --fork bash -euc "$1"
 }
 
-# Run a shell command inside the build environment (chroot), with $OUT_DIR at /out and $VM_DIR
-# at /vm. Creates the build environment first if needed.
+# Run a shell command inside the build environment (chroot), with $OUT_DIR at /out.
+# Creates the build environment first if needed.
 in_buildenv() {
     ensure_buildenv
     chroot_buildenv "$1"
@@ -64,15 +61,14 @@ ensure_buildenv() {
 
 # Like in_buildenv, without creating it first (used by build-env.sh itself).
 chroot_buildenv() {
-    mkdir -p "$OUT_DIR" "$VM_DIR"
+    mkdir -p "$OUT_DIR"
     in_userns "
         mount --bind '$BUILDENV' '$BUILDENV'
         mount -t proc proc '$BUILDENV/proc'
         mount --rbind /dev '$BUILDENV/dev'
         mount --rbind /sys '$BUILDENV/sys'
-        mkdir -p '$BUILDENV/out' '$BUILDENV/vm'
+        mkdir -p '$BUILDENV/out'
         mount --bind '$OUT_DIR' '$BUILDENV/out'
-        mount --bind '$VM_DIR' '$BUILDENV/vm'
         cp /etc/resolv.conf '$BUILDENV/etc/resolv.conf'
         env -i HOME=/root LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin \
             chroot '$BUILDENV' bash -euc $(printf %q "$1")
@@ -84,8 +80,4 @@ remove_tree() {
     if [ -e "$1" ]; then
         in_userns "rm -rf '$1'"
     fi
-}
-
-vm_running() {
-    [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null
 }

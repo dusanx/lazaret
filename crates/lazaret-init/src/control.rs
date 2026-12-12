@@ -1,10 +1,10 @@
-//! Control messages from the host. For now only `Shutdown`.
+//! Control messages from the host: shutdown, and questions about the guest.
 
 use std::os::fd::OwnedFd;
 
-use lazaret_proto::{Frame, read_frame};
+use lazaret_proto::{Frame, read_frame, write_frame};
 
-use crate::{power, vsock};
+use crate::{maps, power, shell, vsock};
 
 /// Accepts control connections forever, one at a time.
 pub fn serve(listener: OwnedFd) {
@@ -13,13 +13,18 @@ pub fn serve(listener: OwnedFd) {
             Ok(conn) => conn,
             Err(e) => {
                 println!("lazaret-init: {e}");
+                std::thread::sleep(crate::net::ACCEPT_PAUSE);
                 continue;
             }
         };
         match read_frame(&mut conn) {
             Ok(Some(Frame::Shutdown)) => {
                 println!("lazaret-init: shutdown requested");
+                maps::flush();
                 power::power_off();
+            }
+            Ok(Some(Frame::ListSessions)) => {
+                let _ = write_frame(&mut conn, &Frame::Sessions(shell::tmux_sessions()));
             }
             Ok(Some(other)) => println!("lazaret-init: control: unexpected {other:?}"),
             Ok(None) => {}

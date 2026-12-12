@@ -1,87 +1,189 @@
+<p align="center">
+  <img src="doc/logo.svg" alt="Lazaret logo: a lighthouse in a shield" width="180">
+</p>
+
 # Lazaret
 
-Lazaret will run coding agents (Claude Code first, others later) inside a small Linux VM, and
-control everything that crosses the boundary: network, credentials and files.
+Lazaret is a sandbox for coding agents like Claude Code, and for anything else you would rather
+not run directly on your machine. Programs run inside a small Linux VM, and Lazaret controls
+what crosses the boundary: network, credentials and files.
 
 The name comes from the lazaretto, the harbour quarantine station where ships and cargo were
-held and inspected before anything entered port. The VM is the quarantine; what leaves it is
-inspected.
+held and inspected before anything entered port. The VM is the quarantine, and what leaves it
+is inspected.
 
-> **Status: experimental, early development.** Today Lazaret boots a VM and gives you terminals
-> in it. There is no network access, no agent and no file exchange yet. Don't rely on it for
-> security yet.
+> **Status: experimental, early development.** Lazaret boots a VM, gives you terminals in it,
+> lets it reach the network through a gateway on the host, and syncs host folders into it.
+> There is no network policy yet (any public address is allowed) and no credential handling.
+> Don't rely on it for security yet.
 
 ## What works today
 
-- A VM that boots in well under a second (Cloud Hypervisor on KVM), with **no network card at all**.
-- A read-only Debian base, a fresh writable layer on every boot, and a persistent home disk.
-- Sessions run as a normal user (`user`, home `/home/user` on the persistent disk) with
-  passwordless `sudo`: root inside the VM is not a security boundary, the VM is.
-- A small Rust init (PID 1) that serves terminal sessions and shutdown over vsock.
-- `make attach` (tmux, survives disconnects) and `make shell` (like ssh) from the host.
-- Guest terminal output is filtered: colours and cursor control pass; clipboard writes,
-  notifications, links, titles and other escapes that reach outside the terminal are dropped.
-  `LAZARET_FILTER_LOG=<file>` records what was dropped.
-- Reproducible images: the same inputs give byte-identical base and init images.
+- The VM boots in well under a second (Cloud Hypervisor on KVM) and has **no network card**.
+- Several machines, each with its own CPUs, memory and disks.
+- A read-only Debian base. Installed packages and other system changes go to their own disk,
+  `/home` to another. `lazaret reset` throws the system changes away and keeps `/home`.
+- Programs run as a normal user (`user`) with passwordless `sudo`. Root inside the VM is not a
+  security boundary; the VM is.
+- Terminals from the host: `lazaret attach` (tmux, survives disconnects) and `lazaret shell`.
+- Network through a gateway on the host. Tools that use `http_proxy`/`https_proxy` (apt, curl,
+  pip, npm, cargo, git over https) work. The gateway resolves names itself, refuses loopback,
+  private and link-local addresses (your LAN, your host, cloud metadata), and logs every
+  connection. Tools that ignore the proxy (ssh, raw TCP) have no way out yet.
+- Host folders synced into the guest, both ways. Guest changes to files that would run code on
+  the host, like `.git/hooks`, are held until you review them.
+- Guest terminal output is filtered. Colours and cursor movement pass; clipboard writes,
+  notifications, links, window titles and other escapes that reach outside the terminal are
+  dropped. `LAZARET_FILTER_LOG=<file>` records what was dropped.
+- Reproducible builds: the same inputs give byte-identical base and init images.
 
-## Design in a few lines
+## Design
 
-- **No network card.** Later, all traffic goes through a gateway on the host that decides by name.
-- **Credentials never enter the VM.** The gateway adds them on the way out, only for their own host.
-- **No shared folders.** Files go in by copy and come out only through a review step.
+- **No network card.** All traffic goes through a gateway on the host. Later it decides by name
+  what is allowed.
+- **Credentials stay out of the VM.** Planned: the gateway adds them to requests on the way out,
+  only for the host they belong to.
+- **Synced folders, not shared ones.** The guest works on its own copy. Its writes can't escape
+  the folder, and files that run code on the host are held for review.
 - **Decisions only on the host.** Nothing the guest prints can approve anything.
-- **An attack suite as the proof.** Every security claim gets test cases.
+- **Claims get tests.** Every security claim should come with test cases that try to break it.
 
 ## Try it
 
-Requirements: Linux on x86_64 with KVM, and a few common tools. `make check` tells you exactly
-what is missing and how to fix it.
+You need Linux on x86_64 with KVM and a few common tools. `make check` tells you what is
+missing and how to fix it.
 
 ```
 git clone https://github.com/dusanx/lazaret
 cd lazaret
 make check      # is this machine ready?
-make start      # builds everything on first run, then runs the VM in this terminal
+make build      # downloads, builds the images and the lazaret command
 ```
 
-The first `make start` downloads about 100 MB of pinned, checksum-verified files and Debian
-packages, and builds the Rust code; expect a few minutes. Later starts take about a second.
+The first build downloads about 100 MB of pinned, checksum-verified files and Debian packages
+and compiles the Rust code, which takes a few minutes. Later builds only redo what changed.
 
-Then, in another terminal in the same directory:
+The build ends by printing where the `lazaret` command is (`target/release/lazaret`). Link or
+copy it onto your PATH, then create a machine and start it:
 
 ```
-make attach     # terminal in tmux session 'main'; detach with Ctrl-b d
-make shell      # plain shell
-make stop       # power off (or Ctrl-C in the 'make start' terminal)
+lazaret init work
+lazaret start work     # runs in this terminal and shows the guest log; Ctrl-C stops it
 ```
 
-Run `make` to see all targets. Downloads, images and the VM's disks live in `~/.cache/lazaret`
-(set `LAZARET_CACHE` to change it); `make distclean` removes all of it. The build environment
-is removed after each build and recreated when an image needs rebuilding; set
-`LAZARET_KEEP_BUILDENV=1` to keep it while you work on the code.
+The start takes about a second. Then, in another terminal:
 
-### What the build needs and does
+```
+lazaret attach work    # tmux session 'main'; detach with Ctrl-b d
+lazaret shell work     # plain shell
+lazaret stop work      # power off
+```
 
-- **On your machine:** `/dev/kvm` access, `bash`, `curl`, `make`, `unshare` from util-linux 2.38 or
-  newer, `newuidmap`/`newgidmap` with a subordinate uid/gid range for your user, and
-  [rustup](https://rustup.rs) (the pinned Rust toolchain installs itself). No root needed.
+`make` lists the build targets and `lazaret --help` the commands.
+
+## Machines
+
+A machine is a folder with its settings (`machine.toml`) and disks. Give it a name, and it
+lives in `~/.local/share/lazaret/machines/<name>/`, or a path (`./vm`, `/data/vm`) to put it
+anywhere.
+
+```
+lazaret init work --cpus 4 --memory 8G   # defaults: half the host's CPUs (up to 4), 2G memory
+lazaret status work                      # settings, disk use, base, tmux sessions
+lazaret list                             # all machines
+lazaret attach work [session]            # another tmux session than 'main'
+lazaret reset work                       # throw away installed packages; /home is kept
+```
+
+## Synced folders
+
+A machine can keep host folders in sync with folders in the guest, both ways, file for file.
+List them as maps in its `machine.toml`. The file `lazaret init` writes has a commented
+reference with examples.
+
+```toml
+[maps.project]
+host = "~/code/project"
+guest = "~/project"     # in the guest, ~ is /home/user
+start = true            # sync at every start; otherwise: lazaret start work --map project
+```
+
+- At start, the host folder is copied into the guest. After that, changes on either side reach
+  the other within a second or two. When the machine stops, the guest sends its last changes
+  first. While a folder is not synced, its guest path is empty.
+- Deletes sync too: a file deleted in the guest is deleted on the host. A synced folder is a
+  working copy; keep your real repository and backups elsewhere.
+- If a file changed on both sides, the host's version stays and the guest's is saved next to it
+  as `name.lazaret-conflict`.
+- Symlinks are synced as symlinks and never followed. Lazaret never writes outside the host
+  folder, but a guest symlink can point anywhere on the host, and your editor will follow it:
+  opening `notes.txt -> ~/.bashrc` on the host edits `~/.bashrc`.
+- **Protected paths** are files that make the host run code by themselves. By default these are
+  `.git/config` and `.git/hooks` at any depth, and a `.git` that is a file or symlink: git runs
+  hooks and settings from them, often just because an editor ran `git status`. Guest changes
+  to them are held, and guest deletes of them are refused. `lazaret held work` lists held
+  changes, `lazaret accept work` applies them and `lazaret drop work` throws them away. Set
+  `protect = [...]` per map to change the list, for example to add `".claude"`, `".mcp.json"`,
+  `".envrc"` or `".vscode"`. Not covered: a bare
+  repository the guest creates in a subfolder (`HEAD`, `objects/`, `config`). Whether git on
+  the host uses its `config` depends on git's `safe.bareRepository` setting; set it to
+  `explicit` to be sure.
+- Lazaret refuses to sync your whole home folder, its own folders, maps that overlap, a folder
+  another running machine syncs, and a guest path that is not empty.
+
+## Disks and where things live
+
+Every disk is a plain ext4 image file. The files are sparse: they take only the space that is
+used, and space freed in the guest goes back to the host. A new machine's 32G disks take a few
+MB.
+
+| Disk | In the guest | Kept |
+| --- | --- | --- |
+| `base.ext4` | `/`, the read-only Debian base | until `lazaret reset` replaces it |
+| `system.ext4` | `/`, a writable layer over the base (overlayfs): installed packages, edits outside `/home` | until `lazaret reset` |
+| `home.ext4` | `/home/user` | always |
+| `swap.img` | swap, as big as the memory by default | new at every start |
+| `maps.ext4` | the guest's copy of the synced folders | new at every start |
+
+Each machine has its own copy of the base. Rebuilding the base doesn't change existing machines;
+`lazaret reset` moves a machine to the current one.
+
+On the host:
+
+- **A machine folder** holds `machine.toml`, the disks, the guest log (`serial.log`), and
+  `held/` once folders are synced. It is a complete backup of the machine. Copy it
+  while the machine is stopped, with a tool that keeps sparse files (`cp -a --sparse=always`,
+  `rsync -aS`, `tar -S`), or the 32G disks become 32G files.
+- **Build files** (downloads, images, the hypervisor, kernel and init) live in
+  `~/.cache/lazaret`; set `LAZARET_CACHE` to move them. `make distclean` removes them and
+  machines are not affected, but they need `make build` again before they start. The build
+  environment is removed after each build; set `LAZARET_KEEP_BUILDENV=1` to keep it while you
+  work on the code.
+- **Running machines** keep their sockets and folder locks in `$XDG_RUNTIME_DIR/lazaret`.
+
+## What the build needs and does
+
+- **On your machine:** `/dev/kvm` access, `bash`, `curl`, `make`, `mke2fs` (e2fsprogs),
+  `unshare` from util-linux 2.38 or newer, `newuidmap`/`newgidmap` with a subordinate uid/gid
+  range for your user, and [rustup](https://rustup.rs) (the pinned Rust toolchain installs
+  itself). No root needed.
 - **Downloads** (listed with their sha256 in [`scripts/downloads.txt`](scripts/downloads.txt)):
   Cloud Hypervisor, its prebuilt guest kernel, and the official Debian rootfs used as a build
   environment.
 - **Builds** the Debian base with Debian's own tools inside that build environment (a rootless
   user namespace), from a pinned Debian snapshot. Nothing is installed on your system.
 
-### Known issues
+## Known issues
 
 - **Ubuntu 24.04 and newer** block the rootless user namespaces the build uses. `make check`
   detects this and shows the fix.
-- The `make` targets and `scripts/` are interim tooling; building images and running VMs will
-  move into the `lazaret` binary.
+- Image building (`scripts/`) is interim tooling behind `make` and may move into the `lazaret`
+  command later.
 
 ## Development
 
-`make test` runs what CI would: formatting, clippy for the host and the guest target, unit tests,
-and checks of the scripts (with shellcheck, if installed).
+`make test` runs what CI would: formatting, clippy for the host and the guest target, unit
+tests, and checks of the scripts (with shellcheck, if installed).
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
 
@@ -91,8 +193,11 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 | --- | --- |
 | `crates/lazaret-init` | PID 1 inside the guest (static musl binary) |
 | `crates/lazaret-proto` | Messages between host and guest |
-| `crates/lazaret-cli` | The `lazaret` command (`attach`, `stop`) |
-| `scripts/` | Interim build and run tooling used by the `Makefile` |
+| `crates/lazaret-cli` | The `lazaret` command: machines, start, attach, output filter |
+| `crates/lazaret-sync` | Folder sync, the same engine on host and guest |
+| `crates/lazaret-gateway` | Host side of the guest's network (HTTP proxy) |
+| `scripts/` | Build tooling used by the `Makefile` |
+| `doc/` | The logo |
 
 ## License
 

@@ -7,7 +7,7 @@ use rustix::system::{RebootCommand, reboot};
 /// Flushes and protects persistent data, then powers off. Never returns.
 pub fn power_off() -> ! {
     sync();
-    // Fails harmlessly if home was never mounted.
+    // Fails while a process still writes to home; the journal covers that case.
     let _ = mount_remount("/home", MountFlags::RDONLY, "");
     sync();
     if let Err(e) = reboot(RebootCommand::PowerOff) {

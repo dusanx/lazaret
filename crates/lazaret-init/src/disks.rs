@@ -47,6 +47,37 @@ fn read_ext4_label(dev: &Path) -> Res<Option<Vec<u8>>> {
     }
 }
 
+const PAGE_SIZE: usize = 4096;
+const SWAP_MAGIC: &[u8] = b"SWAPSPACE2";
+const SWAP_LABEL_AT: usize = 1024 + 28;
+const SWAP_LABEL_LEN: usize = 16;
+
+/// Returns the swap disk labelled `label`, if there is one.
+pub fn find_swap(label: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir("/sys/block").ok()?;
+    entries.flatten().find_map(|entry| {
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        if !name.starts_with("vd") {
+            return None;
+        }
+        let dev = Path::new("/dev").join(name);
+        let mut page = [0u8; PAGE_SIZE];
+        File::open(&dev).ok()?.read_exact(&mut page).ok()?;
+        (swap_label(&page)? == label.as_bytes()).then_some(dev)
+    })
+}
+
+/// The label in a swap header (version 1), or None if `page` is not one.
+fn swap_label(page: &[u8; PAGE_SIZE]) -> Option<&[u8]> {
+    if &page[PAGE_SIZE - SWAP_MAGIC.len()..] != SWAP_MAGIC {
+        return None;
+    }
+    let raw = &page[SWAP_LABEL_AT..SWAP_LABEL_AT + SWAP_LABEL_LEN];
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    Some(&raw[..end])
+}
+
 /// The label stored in an ext2/3/4 superblock, or None if `sb` is not one.
 fn ext4_label(sb: &[u8]) -> Option<&[u8]> {
     let magic = sb.get(EXT4_MAGIC_AT..EXT4_MAGIC_AT + 2)?;

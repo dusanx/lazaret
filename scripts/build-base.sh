@@ -4,7 +4,7 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 
-PACKAGES=tmux,less,procps,ca-certificates,mount,sudo,passwd
+PACKAGES=tmux,less,procps,ca-certificates,mount,sudo,passwd,curl
 IMAGE_SIZE=1G
 FS_UUID=6c617a61-7265-7400-0000-000000000001
 
@@ -30,4 +30,5 @@ in_buildenv "
     rm /out/base.tar /out/customize-base.sh
     mv /out/base.ext4.new /out/base.ext4
 "
-info "$(sha256sum "$BASE_IMG")"
+sha256sum "$BASE_IMG" | cut -d' ' -f1 > "$BASE_SUM"
+info "base image sha256 $(cat "$BASE_SUM")"

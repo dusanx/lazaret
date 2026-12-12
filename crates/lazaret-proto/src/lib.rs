@@ -4,6 +4,7 @@
 //! The host must treat everything it reads as hostile: lengths are checked before
 //! anything is allocated, and fixed-size frames must have exactly their size.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::io::{self, Read, Write};
 
@@ -11,6 +12,10 @@ use std::io::{self, Read, Write};
 pub const CONTROL_PORT: u32 = 5000;
 /// Guest vsock port for terminal sessions.
 pub const TERMINAL_PORT: u32 = 5001;
+/// Guest vsock port for folder sync (one connection per run, opened by the host).
+pub const SYNC_PORT: u32 = 5002;
+/// Host vsock port of the network gateway (guest to host; an HTTP proxy connection each).
+pub const GATEWAY_PORT: u32 = 6000;
 
 /// Largest payload accepted or sent.
 pub const MAX_PAYLOAD: usize = 64 * 1024;
@@ -22,9 +27,13 @@ const TYPE_RESIZE: u8 = 2;
 const TYPE_EXIT: u8 = 3;
 const TYPE_SHUTDOWN: u8 = 4;
 const TYPE_OPEN: u8 = 5;
+const TYPE_LIST_SESSIONS: u8 = 6;
+const TYPE_SESSIONS: u8 = 7;
 
 /// Longest tmux session name accepted.
 pub const MAX_SESSION_NAME: usize = 32;
+/// Most tmux sessions reported by the guest.
+pub const MAX_SESSIONS: usize = 256;
 
 /// Session names: 1 to 32 of `A-Z a-z 0-9 _ -`.
 pub fn valid_session_name(name: &str) -> bool {
@@ -52,6 +61,10 @@ pub enum Frame {
         rows: u16,
         tmux: Option<String>,
     },
+    /// Host to guest, control port: which tmux sessions exist?
+    ListSessions,
+    /// Guest to host, reply to ListSessions: session names, each valid.
+    Sessions(Vec<String>),
 }
 
 #[derive(Debug)]
@@ -66,6 +79,7 @@ pub enum Error {
         len: usize,
     },
     BadSessionName,
+    TooManySessions(usize),
 }
 
 impl fmt::Display for Error {
@@ -82,6 +96,7 @@ impl fmt::Display for Error {
                 f,
                 "session name must be 1 to {MAX_SESSION_NAME} of A-Z a-z 0-9 _ -"
             ),
+            Error::TooManySessions(n) => write!(f, "{n} sessions; at most {MAX_SESSIONS}"),
         }
     }
 }
@@ -97,15 +112,25 @@ impl From<io::Error> for Error {
 impl Frame {
     /// The frame as bytes, header included.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        let (frame_type, payload) = match self {
-            Frame::Data(bytes) => (TYPE_DATA, bytes.clone()),
+        let (frame_type, payload): (u8, Cow<[u8]>) = match self {
+            Frame::Data(bytes) => (TYPE_DATA, Cow::Borrowed(bytes)),
             Frame::Resize { cols, rows } => {
                 let mut p = cols.to_be_bytes().to_vec();
                 p.extend_from_slice(&rows.to_be_bytes());
-                (TYPE_RESIZE, p)
+                (TYPE_RESIZE, p.into())
             }
-            Frame::Exit(status) => (TYPE_EXIT, status.to_be_bytes().to_vec()),
-            Frame::Shutdown => (TYPE_SHUTDOWN, Vec::new()),
+            Frame::Exit(status) => (TYPE_EXIT, status.to_be_bytes().to_vec().into()),
+            Frame::Shutdown => (TYPE_SHUTDOWN, Cow::Borrowed(&[])),
+            Frame::ListSessions => (TYPE_LIST_SESSIONS, Cow::Borrowed(&[])),
+            Frame::Sessions(names) => {
+                if names.len() > MAX_SESSIONS {
+                    return Err(Error::TooManySessions(names.len()));
+                }
+                if !names.iter().all(|n| valid_session_name(n)) {
+                    return Err(Error::BadSessionName);
+                }
+                (TYPE_SESSIONS, names.join("\n").into_bytes().into())
+            }
             Frame::Open { cols, rows, tmux } => {
                 let mut p = cols.to_be_bytes().to_vec();
                 p.extend_from_slice(&rows.to_be_bytes());
@@ -115,17 +140,10 @@ impl Frame {
                     }
                     p.extend_from_slice(name.as_bytes());
                 }
-                (TYPE_OPEN, p)
+                (TYPE_OPEN, p.into())
             }
         };
-        if payload.len() > MAX_PAYLOAD {
-            return Err(Error::TooLarge(payload.len()));
-        }
-        let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
-        out.push(frame_type);
-        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        out.extend_from_slice(&payload);
-        Ok(out)
+        frame_bytes(frame_type, &payload)
     }
 
     fn decode(frame_type: u8, payload: Vec<u8>) -> Result<Frame, Error> {
@@ -148,6 +166,26 @@ impl Frame {
             }
             TYPE_SHUTDOWN if payload.is_empty() => Ok(Frame::Shutdown),
             TYPE_SHUTDOWN => Err(bad_length()),
+            TYPE_LIST_SESSIONS if payload.is_empty() => Ok(Frame::ListSessions),
+            TYPE_LIST_SESSIONS => Err(bad_length()),
+            TYPE_SESSIONS => {
+                if payload.is_empty() {
+                    return Ok(Frame::Sessions(Vec::new()));
+                }
+                let text = std::str::from_utf8(&payload).map_err(|_| Error::BadSessionName)?;
+                let names: Vec<String> = text
+                    .split('\n')
+                    .take(MAX_SESSIONS + 1)
+                    .map(str::to_string)
+                    .collect();
+                if names.len() > MAX_SESSIONS {
+                    return Err(bad_length());
+                }
+                if !names.iter().all(|n| valid_session_name(n)) {
+                    return Err(Error::BadSessionName);
+                }
+                Ok(Frame::Sessions(names))
+            }
             TYPE_OPEN => {
                 if payload.len() < 4 || payload.len() > 4 + MAX_SESSION_NAME {
                     return Err(bad_length());
@@ -176,6 +214,31 @@ pub fn write_frame(w: &mut impl Write, frame: &Frame) -> Result<(), Error> {
 
 /// Reads one frame. Returns None if the stream ended cleanly between frames.
 pub fn read_frame(r: &mut impl Read) -> Result<Option<Frame>, Error> {
+    match read_raw(r)? {
+        Some((frame_type, payload)) => Frame::decode(frame_type, payload).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Writes a frame of another message set (folder sync) with the same framing.
+pub fn write_raw(w: &mut impl Write, frame_type: u8, payload: &[u8]) -> Result<(), Error> {
+    w.write_all(&frame_bytes(frame_type, payload)?)?;
+    Ok(())
+}
+
+fn frame_bytes(frame_type: u8, payload: &[u8]) -> Result<Vec<u8>, Error> {
+    if payload.len() > MAX_PAYLOAD {
+        return Err(Error::TooLarge(payload.len()));
+    }
+    let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
+    out.push(frame_type);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Reads a frame's type and payload, length checked. None if the stream ended between frames.
+pub fn read_raw(r: &mut impl Read) -> Result<Option<(u8, Vec<u8>)>, Error> {
     let mut header = [0u8; HEADER_LEN];
     match read_full(r, &mut header)? {
         0 => return Ok(None),
@@ -191,7 +254,7 @@ pub fn read_frame(r: &mut impl Read) -> Result<Option<Frame>, Error> {
     if read_full(r, &mut payload)? != len {
         return Err(Error::Truncated);
     }
-    Frame::decode(frame_type, payload).map(Some)
+    Ok(Some((frame_type, payload)))
 }
 
 /// Fills `buf` unless the stream ends first; returns how many bytes were read.
@@ -247,6 +310,30 @@ mod tests {
             rows: 2,
             tmux: Some("a".repeat(MAX_SESSION_NAME)),
         });
+        roundtrip(Frame::ListSessions);
+        roundtrip(Frame::Sessions(Vec::new()));
+        roundtrip(Frame::Sessions(vec!["main".into(), "work-2".into()]));
+    }
+
+    #[test]
+    fn hostile_session_lists_are_refused() {
+        for payload in [
+            &b"main\n"[..],
+            b"\nmain",
+            b"a b",
+            b"main\n\x1b[31m",
+            b"\xff",
+        ] {
+            let mut bytes = vec![TYPE_SESSIONS];
+            bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(payload);
+            assert!(read_frame(&mut bytes.as_slice()).is_err(), "{payload:?}");
+        }
+        let many = vec!["a"; MAX_SESSIONS + 1].join("\n");
+        let mut bytes = vec![TYPE_SESSIONS];
+        bytes.extend_from_slice(&(many.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(many.as_bytes());
+        assert!(read_frame(&mut bytes.as_slice()).is_err());
     }
 
     #[test]

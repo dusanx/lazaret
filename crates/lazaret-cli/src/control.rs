@@ -1,0 +1,28 @@
+//! Requests on the guest's control port.
+
+use std::path::Path;
+use std::time::Duration;
+
+use lazaret_proto::{CONTROL_PORT, Frame, read_frame, write_frame};
+
+use crate::hybrid_vsock;
+
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub fn shutdown(socket: &Path) -> Result<(), String> {
+    let mut conn = hybrid_vsock::connect(socket, CONTROL_PORT)?;
+    write_frame(&mut conn, &Frame::Shutdown).map_err(|e| format!("send shutdown: {e}"))
+}
+
+/// The guest's tmux sessions (names are checked on decoding).
+pub fn sessions(socket: &Path) -> Result<Vec<String>, String> {
+    let mut conn = hybrid_vsock::connect(socket, CONTROL_PORT)?;
+    conn.set_read_timeout(Some(REPLY_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    write_frame(&mut conn, &Frame::ListSessions).map_err(|e| e.to_string())?;
+    match read_frame(&mut conn) {
+        Ok(Some(Frame::Sessions(names))) => Ok(names),
+        Ok(other) => Err(format!("unexpected reply {other:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}

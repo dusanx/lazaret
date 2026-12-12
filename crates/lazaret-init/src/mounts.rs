@@ -10,7 +10,10 @@ use rustix::process::{chdir, chroot};
 use crate::{Context, Res};
 
 const NEWROOT: &str = "/newroot";
-const OVERLAY_OPTIONS: &CStr = c"lowerdir=/lower,upperdir=/scratch/upper,workdir=/scratch/work";
+/// The base, and the kept system layer, as seen before switch_root.
+pub const LOWER: &str = "/lower";
+pub const SYSTEM_UPPER: &str = "/system/upper";
+const OVERLAY_OPTIONS: &CStr = c"lowerdir=/lower,upperdir=/system/upper,workdir=/system/work";
 
 fn mount_fs(
     source: impl AsRef<Path>,
@@ -51,12 +54,20 @@ pub fn early() -> Res<()> {
     Ok(())
 }
 
-/// Builds the new root: read-only base under a scratch overlay, home on its own disk.
-pub fn root(base: &Path, scratch: &Path, home: &Path) -> Res<()> {
+/// Builds the new root: read-only base under the kept system layer (overlay), home on its
+/// own disk.
+pub fn root(base: &Path, system: &Path, home: &Path) -> Res<()> {
     // noload: never replay a journal on the read-only base.
-    mount_fs(base, "/lower", "ext4", MountFlags::RDONLY, Some(c"noload"))?;
-    mount_fs(scratch, "/scratch", "ext4", MountFlags::empty(), None)?;
-    for dir in ["/scratch/upper", "/scratch/work"] {
+    mount_fs(base, LOWER, "ext4", MountFlags::RDONLY, Some(c"noload"))?;
+    // discard: space freed in the guest is freed in the host's sparse disk file too.
+    mount_fs(
+        system,
+        "/system",
+        "ext4",
+        MountFlags::empty(),
+        Some(c"discard"),
+    )?;
+    for dir in [SYSTEM_UPPER, "/system/work"] {
         fs::create_dir_all(dir).ctx(&format!("create {dir}"))?;
     }
     mount_fs(
@@ -71,7 +82,7 @@ pub fn root(base: &Path, scratch: &Path, home: &Path) -> Res<()> {
         &format!("{NEWROOT}/home"),
         "ext4",
         MountFlags::NOSUID | MountFlags::NODEV,
-        None,
+        Some(c"discard"),
     )?;
     Ok(())
 }

@@ -11,3 +11,33 @@ chroot "$root" useradd --uid 1000 --user-group --no-create-home --home-dir /home
     --shell /bin/bash user
 echo 'user ALL=(ALL:ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/user"
 chmod 0440 "$root/etc/sudoers.d/user"
+
+# Network: no network card; proxy-aware tools use lazaret-init's proxy port (net.rs PROXY_ADDR).
+proxy=http://127.0.0.1:3128
+local=localhost,127.0.0.1,::1
+cat > "$root/etc/profile.d/lazaret-proxy.sh" <<END
+export http_proxy=$proxy https_proxy=$proxy HTTP_PROXY=$proxy HTTPS_PROXY=$proxy
+export no_proxy=$local NO_PROXY=$local
+END
+printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$proxy" "$proxy" \
+    > "$root/etc/apt/apt.conf.d/90lazaret-proxy"
+echo 'Defaults env_keep += "http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY"' \
+    > "$root/etc/sudoers.d/proxy"
+chmod 0440 "$root/etc/sudoers.d/proxy"
+
+# The image is built from a pinned snapshot; inside the VM, apt uses the live mirrors,
+# with the freshness check the snapshot needed switched off turned back on.
+rm -f "$root/etc/apt/sources.list" "$root/etc/apt/apt.conf.d/99mmdebstrap"
+cat > "$root/etc/apt/sources.list.d/debian.sources" <<END
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+
+Types: deb
+URIs: http://security.debian.org/debian-security
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+END

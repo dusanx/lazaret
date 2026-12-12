@@ -22,13 +22,19 @@ pub fn serve(listener: OwnedFd) {
     loop {
         match vsock::accept(&listener) {
             Ok(conn) => {
-                thread::spawn(move || {
+                let spawned = thread::Builder::new().spawn(move || {
                     if let Err(e) = session(conn) {
                         println!("lazaret-init: terminal session: {e}");
                     }
                 });
+                if let Err(e) = spawned {
+                    println!("lazaret-init: terminal session: {e}");
+                }
             }
-            Err(e) => println!("lazaret-init: {e}"),
+            Err(e) => {
+                println!("lazaret-init: {e}");
+                thread::sleep(crate::net::ACCEPT_PAUSE);
+            }
         }
     }
 }

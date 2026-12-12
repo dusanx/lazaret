@@ -1,0 +1,15 @@
+[package]
+name = "lazaret-gateway"
+description = "The host side of the guest's network: an HTTP proxy that decides each connection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+lazaret-proto.workspace = true
+
+[lints]
+workspace = true

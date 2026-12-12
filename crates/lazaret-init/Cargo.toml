@@ -10,7 +10,8 @@ publish.workspace = true
 
 [dependencies]
 lazaret-proto.workspace = true
-rustix = { workspace = true, features = ["fs", "mount", "net", "process", "pty", "stdio", "system", "termios"] }
+lazaret-sync.workspace = true
+rustix = { workspace = true, features = ["fs", "mount", "net", "process", "pty", "stdio", "system", "termios", "thread"] }
 
 [lints]
 workspace = true

@@ -1,16 +1,20 @@
-//! Listening on vsock. rustix knows the address family but has no vsock address type,
+//! Listening and connecting on vsock. rustix knows the address family but has no vsock address type,
 //! so we supply `struct sockaddr_vm` ourselves.
 
 use std::fs::File;
 use std::os::fd::{AsFd, OwnedFd};
 
 use rustix::net::addr::{SocketAddrArg, SocketAddrLen, SocketAddrOpaque};
-use rustix::net::{AddressFamily, SocketFlags, SocketType, accept_with, bind, listen, socket_with};
+use rustix::net::{
+    AddressFamily, SocketFlags, SocketType, accept_with, bind, connect, listen, socket_with,
+};
 
 use crate::{Context, Res};
 
 /// VMADDR_CID_ANY: accept connections addressed to any of our CIDs.
 const CID_ANY: u32 = u32::MAX;
+/// VMADDR_CID_HOST.
+const CID_HOST: u32 = 2;
 const BACKLOG: i32 = 8;
 
 /// `struct sockaddr_vm` from `<linux/vm_sockets.h>`.
@@ -65,6 +69,27 @@ pub fn listen_on(port: u32) -> Res<OwnedFd> {
     bind(&fd, &VsockAddr { cid: CID_ANY, port }).ctx(&what)?;
     listen(&fd, BACKLOG).ctx(&what)?;
     Ok(fd)
+}
+
+/// Connects to `port` on the host.
+pub fn connect_host(port: u32) -> Res<File> {
+    let what = format!("connect to host vsock port {port}");
+    let fd = socket_with(
+        AddressFamily::VSOCK,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .ctx(&what)?;
+    connect(
+        &fd,
+        &VsockAddr {
+            cid: CID_HOST,
+            port,
+        },
+    )
+    .ctx(&what)?;
+    Ok(File::from(fd))
 }
 
 /// Waits for the next connection.

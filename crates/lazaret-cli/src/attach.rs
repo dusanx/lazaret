@@ -42,6 +42,10 @@ pub fn run(socket: &Path, tmux: Option<String>) -> Result<ExitCode, String> {
 
     let status = guest_to_stdout(conn, filter_log()?);
     drop(raw);
+    if !matches!(status, Ok(Some(_))) {
+        // Cut off mid-session: leave the alternate screen a full-screen program was using.
+        print_flush("\x1b[?1049l");
+    }
     match status {
         Ok(Some(code)) => Ok(ExitCode::from(code.clamp(0, 255) as u8)),
         Ok(None) => Err("connection closed by the guest".into()),
@@ -158,8 +162,19 @@ impl Drop for RawMode {
     }
 }
 
+/// Restores the terminal settings and turns off modes the guest may have left on
+/// (mouse reporting, bracketed paste, application keys, hidden cursor, colours).
 fn restore() {
     if let Some(saved) = SAVED.get() {
         let _ = tcsetattr(io::stdin(), OptionalActions::Now, saved);
     }
+    print_flush(
+        "\x1b[0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?2004l\x1b[?1l\x1b>\x1b[?25h",
+    );
+}
+
+fn print_flush(s: &str) {
+    let mut out = io::stdout();
+    let _ = out.write_all(s.as_bytes());
+    let _ = out.flush();
 }

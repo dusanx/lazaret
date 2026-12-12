@@ -68,6 +68,12 @@ for tool in bash curl sha256sum tar make; do
         fail "$tool not found" "$(distro_hint "$tool" "$tool" "$tool")"
     fi
 done
+# mke2fs creates machine disks; often in sbin, outside a normal user's PATH.
+if command -v mke2fs >/dev/null || [ -x /usr/sbin/mke2fs ] || [ -x /sbin/mke2fs ]; then
+    ok "mke2fs"
+else
+    fail "mke2fs not found (it creates the machines' disks)" "$(distro_hint e2fsprogs e2fsprogs e2fsprogs)"
+fi
 
 if ! command -v unshare >/dev/null; then
     fail "unshare not found (part of util-linux)" "$(distro_hint util-linux util-linux util-linux)"

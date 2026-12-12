@@ -1,80 +1,299 @@
 //! The `lazaret` command.
 
 mod attach;
+mod cache;
+mod config;
+mod control;
+mod disk;
 mod filter;
+mod host;
 mod hybrid_vsock;
+mod machine;
+mod maps;
+mod paths;
+mod start;
+mod sync;
+mod text;
 
-use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
-use lazaret_proto::{CONTROL_PORT, Frame, read_frame, valid_session_name, write_frame};
+use clap::{Parser, Subcommand};
+use lazaret_proto::valid_session_name;
 
-const DEFAULT_TMUX_SESSION: &str = "main";
+use config::Size;
+use machine::{InitOptions, Machine};
 
-const USAGE: &str = "usage:
-  lazaret attach [--tmux[=NAME]] <vsock-socket>
-      open a terminal in the VM; with --tmux, attach to tmux session NAME
-      (default main), creating it if needed
-  lazaret stop <vsock-socket>
-      power the VM off";
+const DEFAULT_SESSION: &str = "main";
+const MACHINE_HELP: &str = "A name, or a directory path (./dir, /dir, ~/dir)";
+
+#[derive(Parser)]
+#[command(
+    name = "lazaret",
+    version,
+    about = "Run programs in a small VM; network, credentials and files cross only under control.\n\
+             Experimental."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create a machine
+    Init {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+        /// Number of CPUs [default: half the host's, 1 to 4]
+        #[arg(long)]
+        cpus: Option<u32>,
+        /// Memory, like 2G [default: 2G, at most a quarter of the host's]
+        #[arg(long)]
+        memory: Option<Size>,
+        /// System disk size: changes over the base [default: 32G, sparse]
+        #[arg(long, value_name = "SIZE")]
+        system_size: Option<Size>,
+        /// Home disk size: /home/user [default: 32G, sparse]
+        #[arg(long, value_name = "SIZE")]
+        home_size: Option<Size>,
+        /// Swap size, 0 for none [default: same as memory, sparse]
+        #[arg(long, value_name = "SIZE")]
+        swap_size: Option<Size>,
+    },
+    /// Run a machine in this terminal; Ctrl-C powers it off
+    Start {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+        /// Sync this map from machine.toml (repeatable) [default: maps with start = true]
+        #[arg(long = "map", value_name = "NAME")]
+        maps: Vec<String>,
+        /// Sync no folders
+        #[arg(long, conflicts_with = "maps")]
+        no_maps: bool,
+    },
+    /// Terminal in a tmux session of a running machine (detach with Ctrl-b d)
+    Attach {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+        /// tmux session, created if missing
+        #[arg(default_value = DEFAULT_SESSION)]
+        session: String,
+    },
+    /// Plain shell in a running machine, like ssh
+    Shell {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+    },
+    /// Power a running machine off
+    Stop {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+    },
+    /// Settings, disks and state of a machine
+    Status {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+    },
+    /// List guest changes to protected paths, held for review
+    Held {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+    },
+    /// Write held changes into the host folder
+    Accept {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+        /// MAP or MAP:PATH (a folder covers what is inside) [default: all]
+        items: Vec<String>,
+    },
+    /// Throw held changes away
+    Drop {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+        /// MAP or MAP:PATH (a folder covers what is inside) [default: all]
+        items: Vec<String>,
+    },
+    /// List machines
+    List,
+    /// Discard a machine's system changes (installed packages); /home is kept
+    Reset {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+    },
+}
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let result = match args.as_slice() {
-        ["attach", socket] => attach::run(Path::new(socket), None),
-        ["attach", flag, socket] => match tmux_flag(flag) {
-            Some(name) => attach::run(Path::new(socket), Some(name)),
-            None => return usage(),
-        },
-        ["stop", socket] => stop(Path::new(socket)).map(|()| ExitCode::SUCCESS),
-        _ => return usage(),
-    };
-    result.unwrap_or_else(|e| {
-        eprintln!("lazaret: {e}");
-        ExitCode::FAILURE
-    })
-}
-
-fn usage() -> ExitCode {
-    eprintln!("{USAGE}");
-    ExitCode::from(2)
-}
-
-/// `--tmux` or `--tmux=NAME` with a valid name; None for anything else.
-fn tmux_flag(flag: &str) -> Option<String> {
-    let name = match flag.strip_prefix("--tmux") {
-        Some("") => DEFAULT_TMUX_SESSION,
-        Some(rest) => rest.strip_prefix('=')?,
-        None => return None,
-    };
-    if !valid_session_name(name) {
-        eprintln!("lazaret: invalid tmux session name {name:?} (1 to 32 of A-Z a-z 0-9 _ -)");
-        return None;
+    let cli = Cli::parse();
+    match run(cli.command) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("lazaret: {e}");
+            ExitCode::FAILURE
+        }
     }
-    Some(name.to_string())
 }
 
-fn stop(socket: &Path) -> Result<(), String> {
-    let mut conn = hybrid_vsock::connect(socket, CONTROL_PORT)?;
-    write_frame(&mut conn, &Frame::Shutdown).map_err(|e| format!("send shutdown: {e}"))?;
-    // The guest powers off; wait for the connection to drop so the request has arrived.
-    let _ = read_frame(&mut conn);
-    eprintln!("lazaret: shutdown requested");
+fn run(cmd: Cmd) -> Result<ExitCode, String> {
+    let ok = |()| ExitCode::SUCCESS;
+    match cmd {
+        Cmd::Init {
+            machine,
+            cpus,
+            memory,
+            system_size,
+            home_size,
+            swap_size,
+        } => {
+            let opts = InitOptions {
+                cpus,
+                memory,
+                system: system_size,
+                home: home_size,
+                swap: swap_size,
+            };
+            machine::init(&Machine::resolve(&machine)?, opts).map(ok)
+        }
+        Cmd::Start {
+            machine,
+            maps,
+            no_maps,
+        } => {
+            let choice = start::MapChoice {
+                names: maps,
+                none: no_maps,
+            };
+            start::run(&Machine::resolve(&machine)?, choice)
+        }
+        Cmd::Held { machine } => held(&Machine::resolve(&machine)?).map(ok),
+        Cmd::Accept { machine, items } => {
+            review(&Machine::resolve(&machine)?, &items, true).map(ok)
+        }
+        Cmd::Drop { machine, items } => review(&Machine::resolve(&machine)?, &items, false).map(ok),
+        Cmd::Attach { machine, session } => {
+            if !valid_session_name(&session) {
+                return Err(format!(
+                    "session names are 1 to {} of A-Z a-z 0-9 _ -",
+                    lazaret_proto::MAX_SESSION_NAME
+                ));
+            }
+            let socket = Machine::resolve(&machine)?.running_socket()?;
+            attach::run(&socket, Some(session))
+        }
+        Cmd::Shell { machine } => {
+            let socket = Machine::resolve(&machine)?.running_socket()?;
+            attach::run(&socket, None)
+        }
+        Cmd::Stop { machine } => stop(&Machine::resolve(&machine)?).map(ok),
+        Cmd::Status { machine } => machine::status(&Machine::resolve(&machine)?).map(ok),
+        Cmd::List => machine::list().map(ok),
+        Cmd::Reset { machine } => machine::reset(&Machine::resolve(&machine)?).map(ok),
+    }
+}
+
+/// Asks the guest to power off and waits until the VM is gone.
+fn stop(m: &Machine) -> Result<(), String> {
+    // Long enough for the guest to sync its last changes to folders.
+    const WAIT: Duration = Duration::from_secs(60);
+    control::shutdown(&m.running_socket()?)?;
+    let since = Instant::now();
+    while m.running() {
+        if since.elapsed() > WAIT {
+            return Err(format!(
+                "{} did not stop within {}s; Ctrl-C in its start terminal kills it",
+                m.display(),
+                WAIT.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    println!("{} stopped.", m.display());
+    Ok(())
+}
+
+fn held(m: &Machine) -> Result<(), String> {
+    m.require()?;
+    let all = maps::held(m);
+    if all.is_empty() {
+        println!("No held changes.");
+        return Ok(());
+    }
+    println!(
+        "Guest changes to protected paths, kept in {}:",
+        paths::tilde(&m.held_dir())
+    );
+    for h in &all {
+        println!("  {}", maps::describe(h));
+    }
+    println!(
+        "Look at them there, then: lazaret accept {0} [MAP[:PATH]]... or lazaret drop {0} [MAP[:PATH]]...",
+        m.cli_arg()
+    );
+    Ok(())
+}
+
+/// Accepts or drops held changes.
+fn review(m: &Machine, items: &[String], accept: bool) -> Result<(), String> {
+    m.require()?;
+    let config = m.load()?;
+    let chosen: Vec<maps::Held> = maps::held(m)
+        .into_iter()
+        .filter(|h| items.is_empty() || items.iter().any(|i| maps::matches(i, h)))
+        .collect();
+    if chosen.is_empty() {
+        println!("No held changes match.");
+        return Ok(());
+    }
+    let mut failed = false;
+    for h in &chosen {
+        let result = if accept {
+            if !config.maps.contains_key(&h.map) {
+                Err(format!("map {} is no longer in machine.toml", h.map))
+            } else {
+                maps::resolve(m, &config, std::slice::from_ref(&h.map))
+                    .and_then(|a| maps::accept(m, h, &a[0].host))
+            }
+        } else {
+            maps::forget(m, h)
+        };
+        match result {
+            Ok(()) => println!(
+                "{} {}",
+                if accept { "accepted" } else { "dropped " },
+                maps::describe(h)
+            ),
+            Err(e) => {
+                failed = true;
+                eprintln!("lazaret: {}: {e}", maps::describe(h));
+            }
+        }
+    }
+    if failed {
+        return Err("some changes were not handled".into());
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::tmux_flag;
+    use super::*;
+    use clap::CommandFactory;
 
     #[test]
-    fn tmux_flags() {
-        assert_eq!(tmux_flag("--tmux").as_deref(), Some("main"));
-        assert_eq!(tmux_flag("--tmux=work").as_deref(), Some("work"));
-        assert_eq!(tmux_flag("--tmux="), None);
-        assert_eq!(tmux_flag("--tmux=a b"), None);
-        assert_eq!(tmux_flag("--tmuxx"), None);
-        assert_eq!(tmux_flag("--other"), None);
+    fn cli_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["lazaret"], args].concat());
+        assert!(parse(&["attach", "work"]).is_ok());
+        assert!(parse(&["attach", "./vm", "dev"]).is_ok());
+        assert!(parse(&["init", "w", "--memory", "4G", "--cpus", "2"]).is_ok());
+        assert!(parse(&["init", "w", "--memory", "4"]).is_err());
+        assert!(parse(&["start"]).is_err());
+        assert!(parse(&["start", "w", "--map", "a", "--map", "b"]).is_ok());
+        assert!(parse(&["start", "w", "--map", "a", "--no-maps"]).is_err());
+        assert!(parse(&["accept", "w", "p:.git/hooks"]).is_ok());
     }
 }

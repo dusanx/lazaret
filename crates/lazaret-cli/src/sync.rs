@@ -1,0 +1,176 @@
+//! The host side of folder sync for one run: handshake, engine, and the state file that
+//! `lazaret status` reads.
+
+use std::fs;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use lazaret_proto::SYNC_PORT;
+use lazaret_sync::engine::{self, Hooks, MapSpec, Side};
+use lazaret_sync::fsops::Root;
+use lazaret_sync::msg::{self, Msg};
+
+use crate::config::Size;
+use crate::machine::Machine;
+use crate::maps::Active;
+use crate::start::say;
+use crate::text::escape_log;
+
+const HANDSHAKE: Duration = Duration::from_secs(10);
+pub const STATE_FILE: &str = "maps.state";
+
+pub struct Session {
+    sync: engine::Sync,
+    stream: UnixStream,
+}
+
+/// Each map's state, also written to the runtime directory for `lazaret status`.
+struct State {
+    file: PathBuf,
+    rows: Mutex<Vec<(String, String)>>,
+}
+
+impl State {
+    fn set(&self, name: &str, state: &str) {
+        let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
+        match rows.iter_mut().find(|r| r.0 == name) {
+            Some(r) => r.1 = state.to_string(),
+            None => rows.push((name.to_string(), state.to_string())),
+        }
+        let text: String = rows.iter().map(|(n, s)| format!("{n}\t{s}\n")).collect();
+        let _ = fs::write(&self.file, text);
+    }
+}
+
+struct HostHooks {
+    state: Arc<State>,
+    names: Vec<String>,
+    started: Instant,
+}
+
+impl Hooks for HostHooks {
+    fn log(&self, line: &str) {
+        say(&format!("\x1b[36m{}\x1b[0m", escape_log(line.as_bytes())));
+    }
+
+    fn copied(&self, map: usize, files: u64, bytes: u64) {
+        let name = &self.names[map];
+        say(&format!(
+            "\x1b[36msync: {name}: first copy done, {files} files, {} in {:.1}s; now syncing both ways\x1b[0m",
+            Size(bytes).human(),
+            self.started.elapsed().as_secs_f32()
+        ));
+        self.state.set(name, "in sync");
+    }
+}
+
+/// Reads the state file of a running machine: map name to state.
+pub fn states(rt: &Path) -> Vec<(String, String)> {
+    fs::read_to_string(rt.join(STATE_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+/// Connects to the guest, sets up the maps, and starts syncing. Maps the guest refuses
+/// are reported and left out; None if it refused them all.
+pub fn begin(
+    socket: &Path,
+    rt: &Path,
+    m: &Machine,
+    maps: &[Active],
+) -> Result<Option<Session>, String> {
+    let state = Arc::new(State {
+        file: rt.join(STATE_FILE),
+        rows: Mutex::new(Vec::new()),
+    });
+    for a in maps {
+        state.set(&a.name, "starting");
+    }
+    let mut stream = crate::hybrid_vsock::connect(socket, SYNC_PORT)?;
+    stream
+        .set_read_timeout(Some(HANDSHAKE))
+        .map_err(|e| e.to_string())?;
+    let hello = Msg::Hello {
+        maps: maps
+            .iter()
+            .map(|a| (a.name.clone(), a.guest.as_bytes().to_vec()))
+            .collect(),
+    };
+    msg::write(&mut stream, &hello)?;
+    let mut ok = vec![false; maps.len()];
+    for _ in maps {
+        match msg::read(&mut stream).map_err(|e| format!("sync handshake: {e}"))? {
+            Some(Msg::MapState { map, error }) if (map as usize) < maps.len() => {
+                let a = &maps[map as usize];
+                match error {
+                    None => ok[map as usize] = true,
+                    Some(e) => {
+                        let e = escape_log(e.as_bytes());
+                        say(&format!(
+                            "\x1b[33msync: {}: refused by the guest: {e}\x1b[0m",
+                            a.name
+                        ));
+                        state.set(&a.name, &format!("refused: {e}"));
+                    }
+                }
+            }
+            other => return Err(format!("sync handshake: unexpected {other:?}")),
+        }
+    }
+    stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+
+    let mut specs = Vec::new();
+    let mut names = Vec::new();
+    for (i, a) in maps.iter().enumerate() {
+        if !ok[i] {
+            continue;
+        }
+        let root = Root::open(&a.host, None).map_err(|e| format!("{}: {e}", a.host.display()))?;
+        specs.push(MapSpec {
+            id: i as u16,
+            name: a.name.clone(),
+            root,
+            protect: a.protect.clone(),
+            held: Some(m.held_dir().join(&a.name)),
+        });
+        names.push(a.name.clone());
+        state.set(&a.name, "first copy");
+    }
+    if specs.is_empty() {
+        return Ok(None);
+    }
+    let clone = || stream.try_clone().map_err(|e| e.to_string());
+    let hooks = HostHooks {
+        state,
+        names,
+        started: Instant::now(),
+    };
+    let sync = engine::start(
+        Side::Host,
+        specs,
+        Box::new(hooks),
+        Box::new(clone()?),
+        Box::new(clone()?),
+    );
+    Ok(Some(Session { sync, stream }))
+}
+
+impl Session {
+    pub fn last_activity(&self) -> Instant {
+        self.sync.last_activity()
+    }
+
+    /// Ends the session; true if the guest's final changes all arrived.
+    pub fn end(self) -> bool {
+        let clean = self.sync.flushed();
+        let _ = self.stream.shutdown(Shutdown::Both);
+        self.sync.stop();
+        clean
+    }
+}

@@ -4,12 +4,18 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::Duration;
 
 const MAX_REPLY: usize = 64;
+/// A wedged guest must not hang status or stop.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn connect(socket: &Path, port: u32) -> Result<UnixStream, String> {
     let what = format!("connect to guest port {port} via {}", socket.display());
     let mut stream = UnixStream::connect(socket).map_err(|e| format!("{what}: {e}"))?;
+    stream
+        .set_read_timeout(Some(REPLY_TIMEOUT))
+        .map_err(|e| format!("{what}: {e}"))?;
     stream
         .write_all(format!("CONNECT {port}\n").as_bytes())
         .map_err(|e| format!("{what}: {e}"))?;
@@ -31,5 +37,8 @@ pub fn connect(socket: &Path, port: u32) -> Result<UnixStream, String> {
             String::from_utf8_lossy(&reply)
         ));
     }
+    stream
+        .set_read_timeout(None)
+        .map_err(|e| format!("{what}: {e}"))?;
     Ok(stream)
 }

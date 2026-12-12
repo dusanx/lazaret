@@ -1,0 +1,451 @@
+//! Running a machine in the foreground: hypervisor, network gateway, guest log.
+//! Ctrl-C (or SIGTERM, SIGHUP) asks the guest to power off; a second one kills it.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::io::{FdFlags, fcntl_setfd};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
+
+use crate::cache::{self, Runtime};
+use crate::config::Size;
+use crate::machine::Machine;
+use crate::maps::{self, Active};
+use crate::{control, disk, host, paths, sync};
+
+const READY_TIMEOUT: Duration = Duration::from_secs(10);
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(100);
+const READY_LINE: &str = "lazaret-init: ready";
+/// Sparse: costs only what the synced folders use.
+const MAPS_DISK_SIZE: u64 = 64 << 30;
+
+/// Which maps a run syncs: those named, none, or the ones marked start = true.
+pub struct MapChoice {
+    pub names: Vec<String>,
+    pub none: bool,
+}
+
+pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
+    let config = m.load()?;
+    host::check_fits(&config)?;
+    let names = maps::select(&config, &choice.names, choice.none)?;
+    let active = maps::resolve(m, &config, &names)?;
+    let runtime = Runtime::find()?;
+    let lock = m.lock()?.ok_or_else(|| {
+        format!(
+            "{} is already running. Use 'lazaret attach {}', or stop it first.",
+            m.display(),
+            m.cli_arg()
+        )
+    })?;
+    let _map_locks = maps::lock(m, &active)?;
+    let base = m.base_disk();
+    if !base.is_file() {
+        let hash = m.base()?;
+        say(&format!(
+            "Copying base {} into {} (once; the machine folder is then a complete backup)",
+            cache::short(&hash),
+            m.display()
+        ));
+        crate::machine::copy_base(m, &hash).map_err(|e| {
+            format!(
+                "{e}\nIf the base build changed since, 'lazaret reset {}' moves the machine to the\n\
+                 current base (discards installed packages; /home is kept).",
+                m.cli_arg()
+            )
+        })?;
+    }
+    let rt = m.runtime_dir()?;
+    let socket = m.socket()?;
+    let disks = [
+        base.clone(),
+        m.system_disk(),
+        m.home_disk(),
+        m.swap_disk(),
+        m.maps_disk(),
+    ];
+    // The hypervisor's options use ',' and '=' as separators.
+    for p in disks.iter().chain([&socket, &m.serial_log()]) {
+        if p.to_string_lossy().contains([',', '=']) {
+            return Err(format!(
+                "paths with ',' or '=' are not supported: {}",
+                p.display()
+            ));
+        }
+    }
+    for p in [m.system_disk(), m.home_disk()] {
+        if !p.is_file() {
+            return Err(format!("missing disk {}", p.display()));
+        }
+    }
+    // Everything after this point is cleaned up below, also on errors.
+    let result = (|| -> Result<ExitCode, String> {
+        clear_dir(&rt);
+
+        // Swap holds pieces of guest memory: new for every start, removed after.
+        let _ = fs::remove_file(m.swap_disk());
+        let swap = config.disks.swap != Size(0);
+        if swap {
+            disk::create_swap(&m.swap_disk(), config.disks.swap.0)?;
+        }
+        let stamp = maps::stamp();
+        // Left by a run that ended without a final sync: keep it, never reuse it.
+        if m.maps_disk().exists() {
+            keep_unsynced(m, &stamp);
+        }
+        if !active.is_empty() {
+            disk::create_ext4(&m.maps_disk(), MAPS_DISK_SIZE, "lazaret-maps")?;
+        }
+        let _ = fs::remove_file(m.serial_log());
+        let vmm_log =
+            File::create(m.vmm_log()).map_err(|e| format!("{}: {e}", m.vmm_log().display()))?;
+
+        step("Starting the VM");
+        raise_open_files();
+        {
+            let socket = socket.clone();
+            thread::spawn(move || {
+                if let Err(e) = lazaret_gateway::serve(&socket) {
+                    say(&format!("gateway: {e}"));
+                }
+            });
+        }
+        let stop_requests = stop_signals()?;
+
+        let mut cmd = Command::new(&runtime.hypervisor);
+        cmd.arg("--kernel")
+            .arg(&runtime.kernel)
+            .arg("--initramfs")
+            .arg(&runtime.initramfs)
+            .args(["--cmdline", "console=ttyS0 quiet"])
+            .args(["--cpus", &format!("boot={}", config.cpus)])
+            .args(["--memory", &format!("size={}M", config.memory.0 >> 20)])
+            .arg("--disk")
+            .arg(disk_arg(&base, ",readonly=on,sparse=off"))
+            .arg(disk_arg(&m.system_disk(), ""))
+            .arg(disk_arg(&m.home_disk(), ""));
+        if swap {
+            cmd.arg(disk_arg(&m.swap_disk(), ""));
+        }
+        if !active.is_empty() {
+            cmd.arg(disk_arg(&m.maps_disk(), ""));
+        }
+        cmd.arg("--vsock")
+            .arg(format!("cid=3,socket={}", socket.display()))
+            .arg("--serial")
+            .arg(format!("file={}", m.serial_log().display()))
+            .args(["--console", "off"])
+            .stdin(Stdio::null())
+            .stdout(vmm_log.try_clone().map_err(|e| e.to_string())?)
+            .stderr(vmm_log)
+            // Its own process group: Ctrl-C reaches only us, and we shut the guest down.
+            .process_group(0);
+        // The hypervisor inherits the lock, so the machine counts as running as long as the
+        // VM does, even if this process is killed.
+        fcntl_setfd(lock.0.as_fd(), FdFlags::empty()).map_err(|e| format!("lock: {e}"))?;
+        let spawned = cmd.spawn();
+        let _ = fcntl_setfd(lock.0.as_fd(), FdFlags::CLOEXEC);
+        let mut child =
+            spawned.map_err(|e| format!("start {}: {e}", runtime.hypervisor.display()))?;
+        let _ = fs::write(rt.join("vm.pid"), format!("{}\n", child.id()));
+
+        match wait_ready(&mut child, &m.serial_log(), &stop_requests) {
+            Ready::Yes => {
+                banner(m, &active);
+                let done = Arc::new(AtomicBool::new(false));
+                let tail = {
+                    let (log, done) = (m.serial_log(), Arc::clone(&done));
+                    thread::spawn(move || tail_log(&log, &done))
+                };
+                let session = if active.is_empty() {
+                    None
+                } else {
+                    match sync::begin(&socket, &rt, m, &active) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            say(&format!(
+                                "\x1b[33msync: {e}; folders are not synced in this run\x1b[0m"
+                            ));
+                            None
+                        }
+                    }
+                };
+                run_until_stopped(&mut child, &socket, &stop_requests, session.as_ref());
+                done.store(true, Ordering::SeqCst);
+                let _ = tail.join();
+                say("");
+                if !active.is_empty() {
+                    // Without a session nothing came from the guest, so nothing can be lost.
+                    let clean = session.is_none_or(sync::Session::end);
+                    if clean {
+                        let _ = fs::remove_file(m.maps_disk());
+                    } else {
+                        keep_unsynced(m, &stamp);
+                    }
+                }
+                step("The VM has stopped.");
+                Ok(ExitCode::SUCCESS)
+            }
+            Ready::Exited => Err(format!(
+                "the VM exited during boot. Hypervisor output ({}):\n{}",
+                m.vmm_log().display(),
+                crate::text::escape_log(&fs::read(m.vmm_log()).unwrap_or_default())
+            )),
+            Ready::Interrupted => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err("interrupted during boot".into())
+            }
+            Ready::Timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(format!(
+                    "the guest did not report ready within {}s; see {} and {}",
+                    READY_TIMEOUT.as_secs(),
+                    m.serial_log().display(),
+                    m.vmm_log().display()
+                ))
+            }
+        }
+    })();
+    let _ = fs::remove_file(m.swap_disk());
+    if result.is_err() {
+        // Nothing was synced yet: the host has everything.
+        let _ = fs::remove_file(m.maps_disk());
+    }
+    clear_dir(&rt);
+    let _ = fs::remove_dir(&rt);
+    result
+}
+
+/// The gateway and sync hold several descriptors per guest connection; the usual soft limit
+/// of 1024 is low for that.
+fn raise_open_files() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+    let mut lim = getrlimit(Resource::Nofile);
+    if lim.current < lim.maximum {
+        lim.current = lim.maximum;
+        let _ = setrlimit(Resource::Nofile, lim);
+    }
+}
+
+/// The guest's copy of the maps may hold changes the host never got: keep it aside.
+fn keep_unsynced(m: &Machine, stamp: &str) {
+    let to = m.dir.join(format!("maps-unsynced-{stamp}.ext4"));
+    if fs::rename(m.maps_disk(), &to).is_ok() {
+        say(&format!(
+            "\x1b[33mThe last changes in the guest's synced folders may not have reached the host.\n\
+             Their disk is kept as {} (no recovery tool yet; delete it if you don't need it).\x1b[0m",
+            paths::tilde(&to)
+        ));
+    }
+}
+
+fn show_maps(active: &[Active]) {
+    if active.is_empty() {
+        return;
+    }
+    let rows: Vec<_> = active
+        .iter()
+        .map(|a| {
+            (
+                a.name.clone(),
+                paths::tilde(&a.host),
+                maps::guest_display(&a.guest),
+                String::new(),
+            )
+        })
+        .collect();
+    say(
+        "\nFolders synced both ways (host <-> guest), deletions too; protected paths\n\
+         (like .git/hooks) are held for 'lazaret accept':",
+    );
+    for line in maps::show(&rows) {
+        say(&format!("  {line}"));
+    }
+}
+
+fn disk_arg(path: &Path, extra: &str) -> String {
+    format!("path={}{extra},image_type=raw", path.display())
+}
+
+/// A message for each SIGINT, SIGTERM or SIGHUP.
+fn stop_signals() -> Result<Receiver<()>, String> {
+    let mut signals =
+        Signals::new([SIGINT, SIGTERM, SIGHUP]).map_err(|e| format!("signal handling: {e}"))?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for _ in signals.forever() {
+            if tx.send(()).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(rx)
+}
+
+enum Ready {
+    Yes,
+    Exited,
+    Interrupted,
+    Timeout,
+}
+
+fn wait_ready(child: &mut Child, serial: &Path, stop: &Receiver<()>) -> Ready {
+    let start = Instant::now();
+    while start.elapsed() < READY_TIMEOUT {
+        if fs::read_to_string(serial).is_ok_and(|log| log.contains(READY_LINE)) {
+            return Ready::Yes;
+        }
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return Ready::Exited;
+        }
+        if stop.try_recv().is_ok() {
+            return Ready::Interrupted;
+        }
+        thread::sleep(POLL);
+    }
+    Ready::Timeout
+}
+
+fn run_until_stopped(
+    child: &mut Child,
+    socket: &Path,
+    stop: &Receiver<()>,
+    session: Option<&sync::Session>,
+) {
+    let mut stopping: Option<Instant> = None;
+    let mut killed = false;
+    loop {
+        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+            return;
+        }
+        if stop.try_recv().is_ok() {
+            if stopping.is_none() {
+                say("");
+                step("Stopping the VM (press Ctrl-C again to kill it)");
+                let socket = socket.to_path_buf();
+                thread::spawn(move || {
+                    if let Err(e) = control::shutdown(&socket) {
+                        say(&format!("    {e}"));
+                    }
+                });
+                stopping = Some(Instant::now());
+            } else if !killed {
+                say("    killing the VM");
+                let _ = child.kill();
+                killed = true;
+            }
+        }
+        // The guest syncs its last changes before powering off: wait while data moves.
+        let since = stopping.map(|t| match session {
+            Some(s) => t.max(s.last_activity()),
+            None => t,
+        });
+        if let Some(since) = since
+            && since.elapsed() > STOP_TIMEOUT
+            && !killed
+        {
+            say(&format!(
+                "    the guest did not power off within {}s; killing the VM",
+                STOP_TIMEOUT.as_secs()
+            ));
+            let _ = child.kill();
+            killed = true;
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn banner(m: &Machine, active: &[Active]) {
+    let arg = m.cli_arg();
+    let (attach, shell, stop) = (
+        format!("lazaret attach {arg}"),
+        format!("lazaret shell {arg}"),
+        format!("lazaret stop {arg}"),
+    );
+    let session = crate::DEFAULT_SESSION;
+    let w = attach.len().max(shell.len()).max(stop.len()) + 3;
+    say(&format!(
+        "\n\x1b[1;32mThe VM is running.\x1b[0m In another terminal:\n\
+         \x20 {attach:<w$}terminal in tmux session '{session}' (detach with Ctrl-b d)\n\
+         \x20 {shell:<w$}plain shell (like ssh)\n\
+         \x20 {stop:<w$}power off (Ctrl-C here does the same)\n\
+         \n\
+         Network: through the gateway only (HTTP proxy in the guest); public addresses allowed,\n\
+         local and private addresses refused. Gateway lines below show each connection."
+    ));
+    show_maps(active);
+    say("\nGuest log (kernel and init; control characters shown escaped):");
+}
+
+/// Prints the guest's serial log as it grows, escaped, until `done` and fully read.
+/// A guest that never writes a newline must not make us buffer without limit.
+const MAX_LOG_LINE: usize = 64 << 10;
+
+fn tail_log(path: &Path, done: &AtomicBool) {
+    let mut file = None;
+    let mut pending = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        if file.is_none() {
+            file = File::open(path).ok();
+        }
+        let n = file.as_mut().map_or(0, |f| f.read(&mut buf).unwrap_or(0));
+        if n > 0 {
+            pending.extend_from_slice(&buf[..n]);
+            if let Some(end) = pending.iter().rposition(|&b| b == b'\n') {
+                let lines: Vec<u8> = pending.drain(..=end).collect();
+                print_raw(&crate::text::escape_log(&lines));
+            } else if pending.len() > MAX_LOG_LINE {
+                print_raw(&crate::text::escape_log(&pending));
+                pending.clear();
+            }
+            continue;
+        }
+        if done.load(Ordering::SeqCst) {
+            if !pending.is_empty() {
+                print_raw(&crate::text::escape_log(&pending));
+                say("");
+            }
+            return;
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn clear_dir(dir: &PathBuf) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+fn step(msg: &str) {
+    say(&format!("\x1b[1m==> {msg}\x1b[0m"));
+}
+
+/// Writes a line, ignoring errors: a closed terminal must not stop the shutdown.
+pub fn say(msg: &str) {
+    let mut out = io::stdout().lock();
+    let _ = writeln!(out, "{msg}");
+    let _ = out.flush();
+}
+
+fn print_raw(text: &str) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+}
