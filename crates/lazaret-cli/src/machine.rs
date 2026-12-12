@@ -230,6 +230,7 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
             home: opts.home.unwrap_or(Size(32 << 30)),
             swap: opts.swap.unwrap_or(memory),
         },
+        clipboard: true,
         maps: Default::default(),
     };
     config.check()?;

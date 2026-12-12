@@ -32,9 +32,13 @@ is inspected.
   connection. Tools that ignore the proxy (ssh, raw TCP) have no way out yet.
 - Host folders synced into the guest, both ways. Guest changes to files that would run code on
   the host, like `.git/hooks`, are held until you review them.
-- Guest terminal output is filtered. Colours and cursor movement pass; clipboard writes,
-  notifications, links, window titles and other escapes that reach outside the terminal are
-  dropped. `LAZARET_FILTER_LOG=<file>` records what was dropped.
+- Guest terminal output is filtered. Colours and cursor movement pass; notifications, links,
+  window titles and other escapes that reach outside the terminal are dropped.
+  `LAZARET_FILTER_LOG=<file>` records what was dropped.
+- Copying in tmux reaches the host clipboard (OSC 52), as it does over ssh. The guest can set
+  the clipboard but never read it, and only plain text passes (no escape or control
+  characters). Set `clipboard = false` in `machine.toml` if you don't trust a guest with it:
+  it could replace what you copied on the host with something you then paste.
 - Reproducible builds: the same inputs give byte-identical base and init images.
 
 ## Design

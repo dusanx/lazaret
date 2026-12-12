@@ -78,8 +78,15 @@ pub struct Config {
     pub cpus: u32,
     pub memory: Size,
     pub disks: Disks,
+    /// The guest may set (never read) the host clipboard in attach and shell sessions.
+    #[serde(default = "yes")]
+    pub clipboard: bool,
     #[serde(default)]
     pub maps: BTreeMap<String, MapConfig>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A host folder kept in sync with a guest folder (checked and resolved in maps.rs).
@@ -180,6 +187,9 @@ impl Config {
              # system and home sizes only when the disk is created.\n\
              cpus = {}\n\
              memory = \"{}\"\n\
+             # Lets the guest set (never read) the host clipboard, like tmux copy over ssh.\n\
+             # Only plain text passes. false if you don't trust this guest with it.\n\
+             clipboard = {}\n\
              \n\
              [disks]\n\
              system = \"{}\"  # changes over the base: installed packages, edits outside /home\n\
@@ -187,7 +197,12 @@ impl Config {
              swap = \"{}\"     # fresh at every start; \"0\" for none\n\
              \n\
              {MAPS_HELP}",
-            self.cpus, self.memory, self.disks.system, self.disks.home, self.disks.swap
+            self.cpus,
+            self.memory,
+            self.clipboard,
+            self.disks.system,
+            self.disks.home,
+            self.disks.swap
         )
     }
 }
@@ -219,6 +234,7 @@ mod tests {
                 home: Size(32 << 30),
                 swap: Size(2 << 30),
             },
+            clipboard: true,
             maps: BTreeMap::new(),
         };
         let back = Config::parse(&config.to_toml()).unwrap();

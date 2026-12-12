@@ -1,8 +1,9 @@
 //! Filters guest terminal output before it reaches the host terminal (I13).
 //!
 //! Allowlist: text, a few control characters, colours, cursor movement, erasing, scrolling
-//! and the terminal modes tmux and shells need. Everything else is dropped: OSC (clipboard,
-//! notifications, links, titles), DCS, APC, PM, SOS, window operations, C1 controls.
+//! and the terminal modes tmux and shells need, and, if allowed, clipboard writes (OSC 52)
+//! of plain text. Everything else is dropped: other OSC (clipboard reads, notifications,
+//! links, titles), DCS, APC, PM, SOS, window operations, C1 controls.
 //! Only complete, allowed sequences are written, so the host terminal is never left
 //! inside a sequence or string the guest started.
 
@@ -19,6 +20,10 @@ const REPLACEMENT: &[u8] = "\u{FFFD}".as_bytes();
 const MAX_SEQUENCE: usize = 64;
 const MAX_PARAMS: usize = 32;
 const MAX_PARAM_VALUE: u32 = 9999;
+/// Largest clipboard text the guest may set.
+const MAX_CLIPBOARD: usize = 1 << 20;
+/// Its OSC 52 sequence: "52;c;" and the text in base64.
+const MAX_OSC: usize = 16 + MAX_CLIPBOARD.div_ceil(3) * 4;
 
 /// DEC private modes allowed with CSI ? h / l.
 const PRIVATE_MODES: &[u32] = &[
@@ -56,16 +61,29 @@ pub struct Filter {
     buf: Vec<u8>,
     dropped: u64,
     log: Option<Box<dyn Write + Send>>,
+    clipboard: bool,
+    /// The whole OSC string while it may be a clipboard write; None otherwise.
+    osc: Option<Vec<u8>>,
+    clipboard_writes: u64,
 }
 
 impl Filter {
-    pub fn new(log: Option<Box<dyn Write + Send>>) -> Filter {
+    /// `clipboard`: let the guest set (never read) the host clipboard.
+    pub fn new(log: Option<Box<dyn Write + Send>>, clipboard: bool) -> Filter {
         Filter {
             state: State::Ground,
             buf: Vec::with_capacity(MAX_SEQUENCE),
             dropped: 0,
             log,
+            clipboard,
+            osc: None,
+            clipboard_writes: 0,
         }
+    }
+
+    /// How many clipboard writes were let through.
+    pub fn clipboard_writes(&self) -> u64 {
+        self.clipboard_writes
     }
 
     /// How many sequences and control characters were dropped so far.
@@ -109,13 +127,25 @@ impl Filter {
                 }
             }
             State::Str => match b {
-                BEL | CAN | SUB => self.drop_sequence(),
+                BEL => self.finish_string(out),
+                CAN | SUB => self.drop_sequence(),
                 ESC => self.state = State::StrEsc,
-                _ => self.keep_for_log(b),
+                _ => {
+                    self.keep_for_log(b);
+                    if let Some(osc) = &mut self.osc {
+                        if osc.len() < MAX_OSC {
+                            osc.push(b);
+                        } else {
+                            self.osc = None;
+                        }
+                    }
+                }
             },
             State::StrEsc => {
-                self.drop_sequence();
-                if b != b'\\' {
+                if b == b'\\' {
+                    self.finish_string(out);
+                } else {
+                    self.drop_sequence();
                     self.ground(ESC, out);
                     self.byte(b, out);
                 }
@@ -163,7 +193,10 @@ impl Filter {
         self.buf.push(b);
         match b {
             b'[' => self.state = State::Csi,
-            b']' | b'P' | b'_' | b'^' | b'X' => self.state = State::Str,
+            b']' | b'P' | b'_' | b'^' | b'X' => {
+                self.osc = (b == b']' && self.clipboard).then(Vec::new);
+                self.state = State::Str;
+            }
             0x20..=0x2f => self.state = State::EscIntermediate,
             // Save/restore cursor, keypad modes, index, next line, tab set, reverse index, reset.
             b'7' | b'8' | b'=' | b'>' | b'D' | b'E' | b'H' | b'M' | b'c' => self.emit(out),
@@ -229,6 +262,19 @@ impl Filter {
         self.state = State::Ground;
     }
 
+    /// A string ended properly: a clipboard write passes (rewritten), anything else is dropped.
+    fn finish_string(&mut self, out: &mut Vec<u8>) {
+        let Some(data) = self.osc.take().and_then(clipboard_data) else {
+            return self.drop_sequence();
+        };
+        out.extend_from_slice(b"\x1b]52;c;");
+        out.extend_from_slice(&data);
+        out.push(BEL);
+        self.clipboard_writes += 1;
+        self.buf.clear();
+        self.state = State::Ground;
+    }
+
     fn keep_for_log(&mut self, b: u8) {
         if self.buf.len() < MAX_SEQUENCE {
             self.buf.push(b);
@@ -236,6 +282,7 @@ impl Filter {
     }
 
     fn drop_sequence(&mut self) {
+        self.osc = None;
         self.dropped += 1;
         if let Some(log) = &mut self.log {
             let _ = writeln!(log, "dropped {}", escape(&self.buf));
@@ -251,6 +298,59 @@ impl Filter {
         self.buf = pending;
         self.state = state;
     }
+}
+
+/// The base64 text of an OSC 52 clipboard write (after "ESC ]"), if it is one and safe:
+/// never a read ("?"), and only text without control characters other than tab and newline,
+/// so nothing pasted later can act on a terminal by itself.
+fn clipboard_data(osc: Vec<u8>) -> Option<Vec<u8>> {
+    let rest = osc.strip_prefix(b"52;")?;
+    let split = rest.iter().position(|&b| b == b';')?;
+    let (targets, data) = (&rest[..split], &rest[split + 1..]);
+    if !targets.iter().all(|b| b"cpqs01234567".contains(b)) {
+        return None;
+    }
+    let text = base64_decode(data)?;
+    let text = std::str::from_utf8(&text).ok()?;
+    if text.len() > MAX_CLIPBOARD
+        || text
+            .chars()
+            .any(|c| c.is_control() && c != '\t' && c != '\n')
+    {
+        return None;
+    }
+    Some(data.to_vec())
+}
+
+/// Standard base64 with padding; None if malformed. "?" (a read) is malformed too.
+fn base64_decode(s: &[u8]) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(4) {
+        return None;
+    }
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let chunks = s.len() / 4;
+    for (i, chunk) in s.chunks(4).enumerate() {
+        let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 || (pad > 0 && i + 1 != chunks) {
+            return None;
+        }
+        let mut n: u32 = 0;
+        for &c in &chunk[..4 - pad] {
+            n = n << 6 | u32::from(value(c)?);
+        }
+        n <<= 6 * pad as u32;
+        let bytes = n.to_be_bytes();
+        out.extend_from_slice(&bytes[1..4 - pad]);
+    }
+    Some(out)
 }
 
 /// Decides a complete CSI sequence; `body` is everything after ESC [.
@@ -355,8 +455,69 @@ fn escape(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    fn with_clipboard(input: &[u8]) -> (Vec<u8>, u64) {
+        let mut f = Filter::new(None, true);
+        let mut out = Vec::new();
+        for b in input {
+            f.push(&[*b], &mut out); // byte by byte: split sequences too
+        }
+        (out, f.clipboard_writes())
+    }
+
+    #[test]
+    fn clipboard_writes_of_text_pass_when_allowed() {
+        // "echo hi\n" and "tab\there"
+        for data in [&b"ZWNobyBoaQo="[..], b"dGFiCWhlcmU="] {
+            for (sel, end) in [(&b"c"[..], &b"\x07"[..]), (b"", b"\x1b\\"), (b"p", b"\x07")] {
+                let mut input = b"a\x1b]52;".to_vec();
+                input.extend_from_slice(sel);
+                input.push(b';');
+                input.extend_from_slice(data);
+                input.extend_from_slice(end);
+                input.push(b'b');
+                let mut want = b"a\x1b]52;c;".to_vec();
+                want.extend_from_slice(data);
+                want.extend_from_slice(b"\x07b");
+                assert_eq!(with_clipboard(&input), (want, 1), "{}", escape(&input));
+            }
+        }
+        // Not allowed: dropped like any OSC.
+        assert_eq!(filter(b"a\x1b]52;c;aGk=\x07b"), (b"ab".to_vec(), 1));
+    }
+
+    #[test]
+    fn clipboard_reads_and_tricks_are_dropped() {
+        for bad in [
+            &b"\x1b]52;c;?\x07"[..],   // a read
+            b"\x1b]52;c;G1sxbQ==\x07", // ESC [1m inside
+            b"\x1b]52;c;bHMNcm0=\x07", // a carriage return inside
+            b"\x1b]52;c;aGk\x07",      // not base64
+            b"\x1b]52;c;aGk=\x18",     // cancelled
+            b"\x1b]52;x;aGk=\x07",     // unknown target
+            b"\x1b]2;title\x07",       // other OSC
+            b"\x1bPpayload\x1b\\",     // DCS
+        ] {
+            assert_eq!(with_clipboard(bad), (Vec::new(), 0), "{}", escape(bad));
+        }
+        let mut huge = b"\x1b]52;c;".to_vec();
+        huge.extend(std::iter::repeat_n(b'A', MAX_OSC + 4));
+        huge.push(BEL);
+        assert_eq!(with_clipboard(&huge), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn base64() {
+        assert_eq!(base64_decode(b"aGk="), Some(b"hi".to_vec()));
+        assert_eq!(base64_decode(b"aGkh"), Some(b"hi!".to_vec()));
+        assert_eq!(base64_decode(b"aA=="), Some(b"h".to_vec()));
+        assert_eq!(base64_decode(b""), Some(Vec::new()));
+        for bad in [&b"aGk"[..], b"a===", b"aG=k", b"aA==aGkh", b"?", b"aG\nk"] {
+            assert_eq!(base64_decode(bad), None, "{}", escape(bad));
+        }
+    }
+
     fn filter(input: &[u8]) -> (Vec<u8>, u64) {
-        let mut f = Filter::new(None);
+        let mut f = Filter::new(None, false);
         let mut out = Vec::new();
         f.push(input, &mut out);
         (out, f.dropped())
@@ -504,7 +665,7 @@ mod tests {
 
     #[test]
     fn unfinished_sequences_are_held_back() {
-        let mut f = Filter::new(None);
+        let mut f = Filter::new(None, false);
         let mut out = Vec::new();
         f.push(b"a\x1b[1", &mut out);
         assert_eq!(out, b"a");
@@ -528,7 +689,7 @@ mod tests {
             }
         }
         let log = Shared::default();
-        let mut f = Filter::new(Some(Box::new(log.clone())));
+        let mut f = Filter::new(Some(Box::new(log.clone())), false);
         f.push(b"\x1b]52;c;eA==\x07\x05", &mut Vec::new());
         let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
         assert_eq!(text, "dropped ESC ]52;c;eA==\ndropped \\x05\n");
@@ -559,14 +720,14 @@ mod tests {
             let input = random_input(seed, 300);
             let (out, _) = filter(&input);
             // Filtering the output again changes nothing and ends outside any sequence.
-            let mut again = Filter::new(None);
+            let mut again = Filter::new(None, false);
             let mut out2 = Vec::new();
             again.push(&out, &mut out2);
             assert_eq!(out2, out, "seed {seed}");
             assert_eq!(again.dropped(), 0, "seed {seed}");
             assert_eq!(again.state, State::Ground, "seed {seed}");
             // Chunk boundaries don't matter.
-            let mut chunked = Filter::new(None);
+            let mut chunked = Filter::new(None, false);
             let mut out3 = Vec::new();
             for chunk in input.chunks(1 + seed as usize % 7) {
                 chunked.push(chunk, &mut out3);

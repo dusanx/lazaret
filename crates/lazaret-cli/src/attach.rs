@@ -21,7 +21,7 @@ const RESIZE_POLL: Duration = Duration::from_millis(250);
 static SAVED: OnceLock<Termios> = OnceLock::new();
 
 /// Opens a session running a login shell, or attached to tmux session `tmux`.
-pub fn run(socket: &Path, tmux: Option<String>) -> Result<ExitCode, String> {
+pub fn run(socket: &Path, tmux: Option<String>, clipboard: bool) -> Result<ExitCode, String> {
     if !isatty(io::stdin()) {
         return Err("attach needs a terminal".into());
     }
@@ -40,11 +40,14 @@ pub fn run(socket: &Path, tmux: Option<String>) -> Result<ExitCode, String> {
         thread::spawn(move || forward_resizes(&writer));
     }
 
-    let status = guest_to_stdout(conn, filter_log()?);
+    let (status, copies) = guest_to_stdout(conn, filter_log()?, clipboard);
     drop(raw);
     if !matches!(status, Ok(Some(_))) {
         // Cut off mid-session: leave the alternate screen a full-screen program was using.
         print_flush("\x1b[?1049l");
+    }
+    if copies > 0 {
+        eprintln!("The guest set the host clipboard {copies} time(s) in this session.");
     }
     match status {
         Ok(Some(code)) => Ok(ExitCode::from(code.clamp(0, 255) as u8)),
@@ -65,13 +68,20 @@ fn filter_log() -> Result<Option<Box<dyn Write + Send>>, String> {
     Ok(Some(Box::new(io::LineWriter::new(file))))
 }
 
-/// Writes filtered guest output until the session ends; returns the shell's exit status.
+/// Writes filtered guest output until the session ends; returns the shell's exit status,
+/// and how many clipboard writes passed.
 fn guest_to_stdout(
-    mut conn: UnixStream,
+    conn: UnixStream,
     log: Option<Box<dyn Write + Send>>,
-) -> Result<Option<i32>, String> {
+    clipboard: bool,
+) -> (Result<Option<i32>, String>, u64) {
+    let mut filter = Filter::new(log, clipboard);
+    let status = copy_out(conn, &mut filter);
+    (status, filter.clipboard_writes())
+}
+
+fn copy_out(mut conn: UnixStream, filter: &mut Filter) -> Result<Option<i32>, String> {
     let mut stdout = io::stdout().lock();
-    let mut filter = Filter::new(log);
     let mut out = Vec::with_capacity(MAX_PAYLOAD);
     loop {
         match read_frame(&mut conn) {

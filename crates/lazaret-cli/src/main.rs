@@ -177,12 +177,14 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
                     lazaret_proto::MAX_SESSION_NAME
                 ));
             }
-            let socket = Machine::resolve(&machine)?.running_socket()?;
-            attach::run(&socket, Some(session))
+            let m = Machine::resolve(&machine)?;
+            let socket = m.running_socket()?;
+            attach::run(&socket, Some(session), m.load()?.clipboard)
         }
         Cmd::Shell { machine } => {
-            let socket = Machine::resolve(&machine)?.running_socket()?;
-            attach::run(&socket, None)
+            let m = Machine::resolve(&machine)?;
+            let socket = m.running_socket()?;
+            attach::run(&socket, None, m.load()?.clipboard)
         }
         Cmd::Stop { machine } => stop(&Machine::resolve(&machine)?).map(ok),
         Cmd::Status { machine } => machine::status(&Machine::resolve(&machine)?).map(ok),
