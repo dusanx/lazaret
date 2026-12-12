@@ -126,6 +126,22 @@ pub fn switch_root() -> Res<()> {
         Some(c"mode=1777"),
     )?;
 
+    // Made by udev on a normal system; shells need /dev/fd for <(...) process substitution.
+    for (link, target) in [
+        ("fd", "/proc/self/fd"),
+        ("stdin", "/proc/self/fd/0"),
+        ("stdout", "/proc/self/fd/1"),
+        ("stderr", "/proc/self/fd/2"),
+    ] {
+        let path = format!("{NEWROOT}/dev/{link}");
+        match std::os::unix::fs::symlink(target, &path) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(format!("link {path}: {e}"));
+            }
+            _ => {}
+        }
+    }
+
     chdir(NEWROOT).ctx("chdir to new root")?;
     mount_move(".", "/").ctx("move new root to /")?;
     chroot(".").ctx("chroot to new root")?;
