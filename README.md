@@ -35,6 +35,10 @@ is inspected.
 - Guest terminal output is filtered. Colours and cursor movement pass; notifications, links,
   window titles and other escapes that reach outside the terminal are dropped.
   `LAZARET_FILTER_LOG=<file>` records what was dropped.
+- Guest servers reachable from the host: `ports = ["8765", "9000:80"]` in `machine.toml`
+  makes guest port 8765 `localhost:8765` on the host, and guest port 80 `localhost:9000`.
+  Host side on 127.0.0.1 only, so other computers can't connect, but any program on your
+  computer can. The guest can't use this to reach the host.
 - Copying in tmux reaches the host clipboard (OSC 52), as it does over ssh. The guest can set
   the clipboard but never read it, and only plain text passes (no escape or control
   characters). Set `clipboard = false` in `machine.toml` if you don't trust a guest with it:

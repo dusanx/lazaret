@@ -162,7 +162,8 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
 
         match wait_ready(&mut child, &m.serial_log(), &stop_requests) {
             Ready::Yes => {
-                banner(m, &active);
+                let ports = crate::forward::start(&socket, &config.ports);
+                banner(m, &active, &ports);
                 let done = Arc::new(AtomicBool::new(false));
                 let tail = {
                     let (log, done) = (m.serial_log(), Arc::clone(&done));
@@ -368,7 +369,7 @@ fn run_until_stopped(
     }
 }
 
-fn banner(m: &Machine, active: &[Active]) {
+fn banner(m: &Machine, active: &[Active], ports: &[crate::config::PortMap]) {
     let arg = m.cli_arg();
     let (attach, shell, stop) = (
         format!("lazaret attach {arg}"),
@@ -386,6 +387,12 @@ fn banner(m: &Machine, active: &[Active]) {
          Network: through the gateway only (HTTP proxy in the guest); public addresses allowed,\n\
          local and private addresses refused. Gateway lines below show each connection."
     ));
+    if !ports.is_empty() {
+        say("\nGuest ports on this computer:");
+        for p in ports {
+            say(&format!("  localhost:{} -> guest port {}", p.host, p.guest));
+        }
+    }
     show_maps(active);
     say("\nGuest log (kernel and init; control characters shown escaped):");
 }

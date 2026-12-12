@@ -2,8 +2,9 @@
 //! proxy port, and each proxy connection is forwarded to the host gateway over vsock.
 
 use std::fs::File;
-use std::io;
-use std::net::{Shutdown as TcpShutdown, TcpListener, TcpStream};
+use std::io::{self, Read};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown as TcpShutdown, TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -95,6 +96,49 @@ pub fn serve_proxy(listener: TcpListener) {
     }
 }
 
+/// Host connections to guest TCP ports (machine.toml `ports`): the host names the port,
+/// we connect to it on loopback. Only the host can connect here.
+pub fn serve_forward(listener: OwnedFd) {
+    let active = Arc::new(AtomicUsize::new(0));
+    loop {
+        let host = match vsock::accept(&listener) {
+            Ok(c) => c,
+            Err(e) => {
+                println!("lazaret-init: forward accept: {e}");
+                thread::sleep(ACCEPT_PAUSE);
+                continue;
+            }
+        };
+        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            active.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        let done = Arc::clone(&active);
+        let spawned = thread::Builder::new().spawn(move || {
+            to_guest_port(host);
+            done.fetch_sub(1, Ordering::SeqCst);
+        });
+        if spawned.is_err() {
+            active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+fn to_guest_port(mut host: File) {
+    let mut port = [0u8; 2];
+    if host.read_exact(&mut port).is_err() {
+        return;
+    }
+    let port = u16::from_be_bytes(port);
+    // A server may listen on IPv4 or IPv6 loopback only.
+    let Ok(tcp) = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .or_else(|_| TcpStream::connect((Ipv6Addr::LOCALHOST, port)))
+    else {
+        return;
+    };
+    copy_both(host, tcp);
+}
+
 pub fn listen_proxy() -> Res<TcpListener> {
     TcpListener::bind(PROXY_ADDR).ctx(&format!("listen on {PROXY_ADDR}"))
 }
@@ -107,6 +151,11 @@ fn forward(tcp: TcpStream) {
             return;
         }
     };
+    copy_both(host, tcp);
+}
+
+/// Copies both ways until both directions end.
+fn copy_both(host: File, tcp: TcpStream) {
     let (Ok(mut tcp_read), Ok(mut host_write)) = (tcp.try_clone(), host.try_clone()) else {
         return;
     };

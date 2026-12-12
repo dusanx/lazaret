@@ -14,6 +14,44 @@ const UNITS: [(char, u64); 4] = [
     ('K', KIB),
 ];
 
+/// A guest TCP port reachable on the host's 127.0.0.1: "8765", or "9000:80" (host:guest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct PortMap {
+    pub host: u16,
+    pub guest: u16,
+}
+
+impl FromStr for PortMap {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<PortMap, String> {
+        let port = |p: &str| {
+            p.parse::<u16>()
+                .ok()
+                .filter(|&n| n > 0 && p.bytes().all(|c| c.is_ascii_digit()))
+                .ok_or_else(|| {
+                    format!("{s:?} is not a port; use \"8765\" or \"9000:80\" (host:guest)")
+                })
+        };
+        match s.split_once(':') {
+            None => port(s).map(|p| PortMap { host: p, guest: p }),
+            Some((h, g)) => Ok(PortMap {
+                host: port(h)?,
+                guest: port(g)?,
+            }),
+        }
+    }
+}
+
+impl TryFrom<String> for PortMap {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<PortMap, String> {
+        s.parse()
+    }
+}
+
 /// A size in bytes, written with a unit: 512M, 2G, 1T (powers of 1024). 0 means none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(try_from = "String")]
@@ -82,6 +120,8 @@ pub struct Config {
     #[serde(default = "yes")]
     pub clipboard: bool,
     #[serde(default)]
+    pub ports: Vec<PortMap>,
+    #[serde(default)]
     pub maps: BTreeMap<String, MapConfig>,
 }
 
@@ -149,6 +189,7 @@ pub struct Disks {
 pub const MIN_MEMORY: Size = Size(256 * KIB * KIB);
 pub const MIN_DISK: Size = Size(256 * KIB * KIB);
 pub const MAX_CPUS: u32 = 64;
+pub const MAX_PORTS: usize = 32;
 
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
@@ -170,6 +211,14 @@ impl Config {
         if self.disks.swap != Size(0) && self.disks.swap < Size(KIB * KIB) {
             return Err("swap must be 0 (none) or at least 1M".into());
         }
+        if self.ports.len() > MAX_PORTS {
+            return Err(format!("at most {MAX_PORTS} ports per machine"));
+        }
+        for (i, p) in self.ports.iter().enumerate() {
+            if self.ports[..i].iter().any(|q| q.host == p.host) {
+                return Err(format!("host port {} is listed twice in ports", p.host));
+            }
+        }
         if self.maps.len() > lazaret_sync::msg::MAX_MAPS {
             return Err(format!(
                 "at most {} maps per machine",
@@ -189,6 +238,10 @@ impl Config {
              # Lets the guest set (never read) the host clipboard, like tmux copy over ssh.\n\
              # Only plain text passes. false if you don't trust this guest with it.\n\
              clipboard = {}\n\
+             # Guest TCP ports reachable from the host, on 127.0.0.1 only (any host program\n\
+             # can connect). \"8765\" is the same port on both sides, \"9000:80\" is host 9000\n\
+             # to guest 80. The guest server may listen on 127.0.0.1 or 0.0.0.0.\n\
+             ports = [{}]\n\
              \n\
              [disks]\n\
              system = \"{}\"  # changes over the base: installed packages, edits outside /home\n\
@@ -199,6 +252,15 @@ impl Config {
             self.cpus,
             self.memory,
             self.clipboard,
+            self.ports
+                .iter()
+                .map(|p| if p.host == p.guest {
+                    format!("\"{}\"", p.host)
+                } else {
+                    format!("\"{}:{}\"", p.host, p.guest)
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
             self.disks.system,
             self.disks.home,
             self.disks.swap
@@ -224,6 +286,33 @@ mod tests {
     }
 
     #[test]
+    fn ports() {
+        assert_eq!(
+            "8765".parse(),
+            Ok(PortMap {
+                host: 8765,
+                guest: 8765
+            })
+        );
+        assert_eq!(
+            "9000:80".parse(),
+            Ok(PortMap {
+                host: 9000,
+                guest: 80
+            })
+        );
+        for bad in [
+            "", "0", "65536", "+80", "80:", ":80", "1:2:3", " 80", "http",
+        ] {
+            assert!(bad.parse::<PortMap>().is_err(), "{bad}");
+        }
+        let base = "cpus = 1\nmemory = \"1G\"\n";
+        let disks = "[disks]\nsystem = \"1G\"\nhome = \"1G\"\nswap = \"0\"\n";
+        assert!(Config::parse(&format!("{base}ports = [\"80\", \"90:80\"]\n{disks}")).is_ok());
+        assert!(Config::parse(&format!("{base}ports = [\"80\", \"80:90\"]\n{disks}")).is_err());
+    }
+
+    #[test]
     fn written_config_parses_back() {
         let config = Config {
             cpus: 2,
@@ -234,9 +323,20 @@ mod tests {
                 swap: Size(2 << 30),
             },
             clipboard: true,
+            ports: vec![
+                PortMap {
+                    host: 8765,
+                    guest: 8765,
+                },
+                PortMap {
+                    host: 9000,
+                    guest: 80,
+                },
+            ],
             maps: BTreeMap::new(),
         };
         let back = Config::parse(&config.to_toml()).unwrap();
+        assert_eq!(back.ports, config.ports);
         assert_eq!((back.cpus, back.memory), (2, Size(2 << 30)));
         assert!(back.maps.is_empty());
         assert_eq!(back.disks.swap, Size(2 << 30));

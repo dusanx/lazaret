@@ -14,6 +14,9 @@ pub const CONTROL_PORT: u32 = 5000;
 pub const TERMINAL_PORT: u32 = 5001;
 /// Guest vsock port for folder sync (one connection per run, opened by the host).
 pub const SYNC_PORT: u32 = 5002;
+/// Guest vsock port for host connections to guest TCP ports; each starts with the 2-byte
+/// big-endian TCP port.
+pub const FORWARD_PORT: u32 = 5003;
 /// Host vsock port of the network gateway (guest to host; an HTTP proxy connection each).
 pub const GATEWAY_PORT: u32 = 6000;
 

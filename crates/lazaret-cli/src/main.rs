@@ -6,6 +6,7 @@ mod config;
 mod control;
 mod disk;
 mod filter;
+mod forward;
 mod host;
 mod hybrid_vsock;
 mod machine;

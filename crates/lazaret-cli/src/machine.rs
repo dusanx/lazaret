@@ -231,6 +231,7 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
             swap: opts.swap.unwrap_or(memory),
         },
         clipboard: true,
+        ports: Vec::new(),
         maps: Default::default(),
     };
     config.check()?;

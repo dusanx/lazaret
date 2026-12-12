@@ -17,7 +17,7 @@ mod vsock;
 use std::fmt::Display;
 use std::thread;
 
-use lazaret_proto::{CONTROL_PORT, SYNC_PORT, TERMINAL_PORT};
+use lazaret_proto::{CONTROL_PORT, FORWARD_PORT, SYNC_PORT, TERMINAL_PORT};
 
 const HOSTNAME: &str = "lazaret";
 
@@ -92,6 +92,8 @@ fn run() -> Res<()> {
     let maps_disk = maps::mount_disk();
     let sync = vsock::listen_on(SYNC_PORT)?;
     thread::spawn(move || maps::serve(sync, maps_disk));
+    let forward = vsock::listen_on(FORWARD_PORT)?;
+    thread::spawn(move || net::serve_forward(forward));
     let control = vsock::listen_on(CONTROL_PORT)?;
     let terminal = vsock::listen_on(TERMINAL_PORT)?;
     thread::spawn(move || control::serve(control));
