@@ -95,23 +95,6 @@ impl MapRt {
             Ok(&self.root)
         }
     }
-
-    /// Host: would removing the directory `path` remove a protected file? Read from disk,
-    /// since the index may not know the newest host files; unreadable counts as yes.
-    fn protects_within(&self, path: &[u8]) -> bool {
-        let Ok(names) = self.root.dir(path).and_then(|d| self.root.list(&d)) else {
-            return true;
-        };
-        names.iter().any(|n| {
-            let p = path::join(path, n);
-            match self.root.lstat(&p) {
-                Ok(Some(st)) if kind(&st) == Some(Kind::Dir) => self.protects_within(&p),
-                Ok(Some(_)) => self.protect.holds(&p),
-                Ok(None) => false,
-                Err(_) => true,
-            }
-        })
-    }
 }
 
 struct MapRt {
@@ -555,9 +538,6 @@ fn forget_subtree(idx: &mut Index, p: &[u8]) {
 fn clear_way(sh: &Shared, m: &MapRt, idx: &mut Index, path: &[u8]) -> Result<(), String> {
     match sh.side {
         Side::Host => {
-            if m.protects_within(path) {
-                return Err("holds protected files; kept".into());
-            }
             m.root.remove_tree(path).map_err(|e| e.to_string())?;
         }
         Side::Guest => {
@@ -671,8 +651,8 @@ fn mkdir(sh: &Shared, i: usize, path: &[u8]) {
         }
         Some(_) => {
             let synced = idx.get(path).and_then(|e| e.synced);
-            if sh.side == Side::Host && (cur != synced || m.protect.holds(path)) {
-                // Changed here, or protected: keep the host's file; it goes back to the guest.
+            if sh.side == Side::Host && cur != synced {
+                // Changed here: keep the host's file; it goes back to the guest.
                 keep(m, &mut idx, path, Some(Sig::Dir));
                 return;
             }
@@ -706,11 +686,6 @@ fn remove(sh: &Shared, i: usize, path: &[u8], base: Option<Sig>) {
         return;
     };
     let synced = idx.get(path).and_then(|e| e.synced);
-    if sh.side == Side::Host && !c.is_dir() && m.protect.holds(path) {
-        log("deleted in the guest; kept (protected)".into());
-        keep(m, &mut idx, path, None);
-        return;
-    }
     if cur != base {
         match sh.side {
             Side::Host => {

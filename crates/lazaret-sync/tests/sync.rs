@@ -388,8 +388,9 @@ fn file_sig(data: &[u8]) -> Sig {
     }
 }
 
+/// Protection is about writes that make the host run code; deletes can't, so they pass.
 #[test]
-fn protected_files_are_not_deleted() {
+fn protected_files_can_be_deleted() {
     let mut f = fake_with("protect-delete", &[".git/config"], |h| {
         fs::create_dir_all(h.join(".git")).unwrap();
         fs::write(h.join(".git/config"), "safe").unwrap();
@@ -397,7 +398,6 @@ fn protected_files_are_not_deleted() {
         fs::write(h.join("p/.git/config"), "safe").unwrap();
     });
     f.sync();
-    // A plain delete, with the right base.
     f.send(Msg::Remove {
         map: 0,
         path: b".git/config".to_vec(),
@@ -407,9 +407,8 @@ fn protected_files_are_not_deleted() {
     f.file(b"p", Some(Sig::Dir), b"flat");
     f.sync();
     let h = f.host();
-    assert_eq!(fs::read_to_string(h.join(".git/config")).unwrap(), "safe");
-    assert_eq!(fs::read_to_string(h.join("p/.git/config")).unwrap(), "safe");
-    assert!(f.log.has("kept (protected)"));
+    assert!(!h.join(".git/config").exists());
+    assert_eq!(fs::read_to_string(h.join("p")).unwrap(), "flat");
     let _ = fs::remove_dir_all(&f.base);
 }
 
@@ -427,4 +426,65 @@ fn a_file_can_become_a_folder() {
     f.sync();
     assert_eq!(fs::read_to_string(f.host().join("x/f")).unwrap(), "inside");
     let _ = fs::remove_dir_all(&f.base);
+}
+
+fn pair(name: &str, setup: impl FnOnce(&Path)) -> (PathBuf, Log, engine::Sync, engine::Sync) {
+    let base = dir(name);
+    let (h, g) = (base.join("host"), base.join("guest"));
+    fs::create_dir_all(&h).unwrap();
+    fs::create_dir_all(&g).unwrap();
+    setup(&h);
+    let (hs, gs) = UnixStream::pair().unwrap();
+    let hlog = Log::default();
+    let host = engine::start(
+        Side::Host,
+        vec![host_spec(&base, &[".git/config", ".git/hooks"])],
+        Box::new(hlog.clone()),
+        Box::new(hs.try_clone().unwrap()),
+        Box::new(hs),
+    );
+    let guest = engine::start(
+        Side::Guest,
+        vec![MapSpec {
+            id: 0,
+            name: "m".into(),
+            root: Root::open(&g, None).unwrap(),
+            protect: Protect::default(),
+            held: None,
+        }],
+        Box::new(Log::default()),
+        Box::new(gs.try_clone().unwrap()),
+        Box::new(gs),
+    );
+    (base, hlog, host, guest)
+}
+
+#[test]
+fn guest_removes_a_folder_with_a_repo_that_came_from_the_host() {
+    let (base, hlog, host, guest) = pair("host-folder", |h| {
+        fs::create_dir_all(h.join("d/sub")).unwrap();
+        fs::write(h.join("d/a"), "a").unwrap();
+        fs::write(h.join("d/sub/b"), "b").unwrap();
+        fs::create_dir_all(h.join("d/.git")).unwrap();
+        fs::write(h.join("d/.git/config"), "cfg").unwrap();
+        fs::create_dir_all(h.join("e")).unwrap();
+        fs::write(h.join("e/c"), "c").unwrap();
+    });
+    let (h, g) = (base.join("host"), base.join("guest"));
+    wait_for("first copy", || {
+        g.join("d/sub/b").exists() && g.join("e/c").exists()
+    });
+    thread::sleep(Duration::from_millis(500));
+    fs::remove_dir_all(g.join("d")).unwrap();
+    // A move out of the map, as across filesystems: copy, then delete.
+    fs::rename(g.join("e"), base.join("moved")).unwrap();
+    assert!(guest.flush(Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(1500));
+    let lines = hlog.0.lock().unwrap().clone();
+    assert!(!h.join("d").exists(), "host still has d; log: {lines:?}");
+    assert!(!h.join("e").exists(), "host still has e; log: {lines:?}");
+    assert!(!g.join("d").exists(), "guest got d back; log: {lines:?}");
+    guest.stop();
+    host.stop();
+    let _ = fs::remove_dir_all(&base);
 }

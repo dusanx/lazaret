@@ -125,13 +125,12 @@ start = true            # sync at every start; otherwise: lazaret start work --m
 - **Protected paths** are files that make the host run code by themselves. By default these are
   `.git/config` and `.git/hooks` at any depth, and a `.git` that is a file or symlink: git runs
   hooks and settings from them, often just because an editor ran `git status`. Guest changes
-  to them are held, and guest deletes of them are refused. `lazaret held work` lists held
-  changes, `lazaret accept work` applies them and `lazaret drop work` throws them away. Set
+  to them are held (deletes pass: they run nothing). `lazaret held work` lists held changes,
+  `lazaret accept work` applies them and `lazaret drop work` throws them away. Set
   `protect = [...]` per map to change the list, for example to add `".claude"`, `".mcp.json"`,
-  `".envrc"` or `".vscode"`. Not covered: a bare
-  repository the guest creates in a subfolder (`HEAD`, `objects/`, `config`). Whether git on
-  the host uses its `config` depends on git's `safe.bareRepository` setting; set it to
-  `explicit` to be sure.
+  `".envrc"` or `".vscode"`. Not covered: a bare repository the guest creates in a subfolder
+  (`HEAD`, `objects/`, `config`). Whether git on the host uses its `config` depends on git's
+  `safe.bareRepository` setting; set it to `explicit` to be sure.
 - Lazaret refuses to sync your whole home folder, its own folders, maps that overlap, a folder
   another running machine syncs, and a guest path that is not empty.
 

@@ -11,6 +11,9 @@ chroot "$root" useradd --uid 1000 --user-group --no-create-home --home-dir /home
     --shell /bin/bash user
 echo 'user ALL=(ALL:ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/user"
 chmod 0440 "$root/etc/sudoers.d/user"
+# Empty password, not locked: chsh and friends accept Enter. Edited directly, since passwd
+# would stamp today's date and break reproducible builds.
+sed -i 's/^user:[^:]*:/user::/' "$root/etc/shadow"
 
 # Network: no network card; proxy-aware tools use lazaret-init's proxy port (net.rs PROXY_ADDR).
 proxy=http://127.0.0.1:3128

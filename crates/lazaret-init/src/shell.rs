@@ -9,7 +9,8 @@ use rustix::process::{ioctl_tiocsctty, setsid};
 
 use crate::{Context, Res, user};
 
-const SHELL: &str = "/bin/bash";
+/// When the user's login shell in /etc/passwd is missing or unusable.
+const FALLBACK_SHELL: &str = "/bin/bash";
 const TMUX: &str = "/usr/bin/tmux";
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 // Fixed for now; later the host can tell us its own.
@@ -21,7 +22,7 @@ const TERM: &str = "xterm-256color";
 pub fn command(tty: OwnedFd, tmux: Option<&str>) -> Res<Command> {
     let mut cmd = match tmux {
         None => {
-            let mut c = as_user(SHELL);
+            let mut c = as_user(&login_shell());
             c.arg("-l");
             c
         }
@@ -70,8 +71,10 @@ fn as_user(program: &str) -> Command {
         .env("HOME", user::HOME)
         .env("USER", user::NAME)
         .env("LOGNAME", user::NAME)
-        .env("SHELL", SHELL)
+        .env("SHELL", login_shell())
         .env("TERM", TERM)
+        // tmux shows UTF-8 only when the locale says so; C.UTF-8 is built into glibc.
+        .env("LANG", "C.UTF-8")
         .env("PATH", PATH)
         .envs(proxy_env())
         .current_dir(user::HOME);
@@ -91,6 +94,21 @@ fn as_user(program: &str) -> Command {
         });
     }
     cmd
+}
+
+/// The user's login shell from /etc/passwd (chsh changes it), if it is an executable file.
+fn login_shell() -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let text = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let shell = text
+        .lines()
+        .find(|l| l.split(':').next() == Some(user::NAME))
+        .and_then(|l| l.split(':').nth(6))
+        .unwrap_or("");
+    let usable = shell.starts_with('/')
+        && std::fs::metadata(shell)
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if usable { shell } else { FALLBACK_SHELL }.to_string()
 }
 
 /// The user's supplementary groups, from /etc/group.

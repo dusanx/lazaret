@@ -128,8 +128,7 @@ const MAPS_HELP: &str = r#"# Folders kept in sync between host and guest, both w
 # lazaret start <machine> --no-maps                   nothing
 #
 # Guest changes to protected paths are held: see them with 'lazaret held <machine>',
-# then 'lazaret accept' or 'lazaret drop' them (all, a map, or map:path). Guest deletes
-# of protected paths are refused.
+# then 'lazaret accept' or 'lazaret drop' them (all, a map, or map:path).
 # Maps can't overlap, guest folders must be empty, and a folder synced by
 # another running machine is refused.
 "#;
