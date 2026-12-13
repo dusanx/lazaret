@@ -321,26 +321,47 @@ pub fn copy_base(m: &Machine, hash: &str) -> Result<(), String> {
 pub fn status(m: &Machine) -> Result<(), String> {
     let config = m.load()?;
     let running = m.running();
-    out!("Machine   {}", m.display());
+    // The running machine first; everything below is machine.toml and the disks.
     let state = if running {
         let pid = m
             .runtime_dir()
             .ok()
-            .and_then(|d| fs::read_to_string(d.join("vm.pid")).ok());
-        match pid {
-            Some(pid) => format!("running (hypervisor pid {})", pid.trim()),
-            None => "running".to_string(),
-        }
+            .and_then(|d| fs::read_to_string(d.join("vm.pid")).ok())
+            .map(|pid| format!(", hypervisor pid {}", pid.trim()))
+            .unwrap_or_default();
+        let sessions = m
+            .socket()
+            .and_then(|s| crate::control::sessions(&s))
+            .map(|v| {
+                if v.is_empty() {
+                    "none".into()
+                } else {
+                    v.join(", ")
+                }
+            })
+            .unwrap_or_else(|e| format!("unknown ({e})"));
+        format!("running{pid}, sessions: {sessions}")
     } else {
         "stopped".to_string()
     };
     out!("State     {state}");
+    out!("Machine   {}", m.display());
     out!("CPUs      {}", config.cpus);
     let swap = match config.disks.swap {
         Size(0) => "no swap".to_string(),
         s => format!("swap {s}"),
     };
     out!("Memory    {} ({swap})", config.memory);
+    let on_off = |b: bool| if b { "on" } else { "off" };
+    out!("Nested    {}", on_off(config.nested));
+    out!("Clipboard {}", on_off(config.clipboard));
+    if config.ports.is_empty() {
+        out!("Ports     none");
+    }
+    for (i, p) in config.ports.iter().enumerate() {
+        let label = if i == 0 { "Ports" } else { "" };
+        out!("{label:<9} localhost:{} -> guest {}", p.host, p.guest);
+    }
     for (i, (name, path)) in [
         ("base", m.base_disk()),
         ("system", m.system_disk()),
@@ -371,20 +392,6 @@ pub fn status(m: &Machine) -> Result<(), String> {
         ", not in the machine folder yet: the next start copies it"
     };
     out!("Base      {} ({base_state}{missing})", cache::short(&base));
-    if running {
-        let sessions = m
-            .socket()
-            .and_then(|s| crate::control::sessions(&s))
-            .map(|v| {
-                if v.is_empty() {
-                    "none".into()
-                } else {
-                    v.join(", ")
-                }
-            })
-            .unwrap_or_else(|e| format!("unknown ({e})"));
-        out!("Sessions  {sessions}");
-    }
     show_maps(m, &config, running);
     Ok(())
 }
