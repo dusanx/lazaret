@@ -73,8 +73,7 @@ fn as_user(program: &str) -> Command {
         .env("LOGNAME", user::NAME)
         .env("SHELL", login_shell())
         .env("TERM", TERM)
-        // tmux shows UTF-8 only when the locale says so; C.UTF-8 is built into glibc.
-        .env("LANG", "C.UTF-8")
+        .env("LANG", locale())
         .env("PATH", PATH)
         .envs(proxy_env())
         .current_dir(user::HOME);
@@ -94,6 +93,26 @@ fn as_user(program: &str) -> Command {
         });
     }
     cmd
+}
+
+/// LANG from /etc/default/locale (update-locale writes it), else C.UTF-8, which is built
+/// into glibc. tmux shows UTF-8 only when the locale says so.
+fn locale() -> String {
+    let text = std::fs::read_to_string("/etc/default/locale").unwrap_or_default();
+    default_lang(&text).unwrap_or("C.UTF-8").to_string()
+}
+
+fn default_lang(text: &str) -> Option<&str> {
+    let value = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("LANG="))?
+        .trim_matches('"');
+    let sane = !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b));
+    sane.then_some(value)
 }
 
 /// The user's login shell from /etc/passwd (chsh changes it), if it is an executable file.
@@ -146,4 +165,27 @@ fn proxy_env() -> [(&'static str, String); 6] {
         ("no_proxy", local.clone()),
         ("NO_PROXY", local),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_lang;
+
+    #[test]
+    fn default_locale() {
+        assert_eq!(default_lang("LANG=en_US.UTF-8\n"), Some("en_US.UTF-8"));
+        assert_eq!(
+            default_lang("# x\nLANG=\"sr_RS.UTF-8@latin\"\n"),
+            Some("sr_RS.UTF-8@latin")
+        );
+        for bad in [
+            "",
+            "LANG=\n",
+            "LC_ALL=en_US.UTF-8\n",
+            "LANG=$(reboot)\n",
+            "LANG=a b\n",
+        ] {
+            assert_eq!(default_lang(bad), None, "{bad}");
+        }
+    }
 }

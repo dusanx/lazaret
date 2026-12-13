@@ -15,6 +15,11 @@ chmod 0440 "$root/etc/sudoers.d/user"
 # would stamp today's date and break reproducible builds.
 sed -i 's/^user:[^:]*:/user::/' "$root/etc/shadow"
 
+# Common in dotfiles. Sessions use C.UTF-8 unless /etc/default/locale says otherwise
+# (sudo update-locale LANG=...); more with sudo dpkg-reconfigure locales.
+echo 'en_US.UTF-8 UTF-8' > "$root/etc/locale.gen"
+chroot "$root" locale-gen >/dev/null
+
 # Network: no network card; proxy-aware tools use lazaret-init's proxy port (net.rs PROXY_ADDR).
 proxy=http://127.0.0.1:3128
 local=localhost,127.0.0.1,::1

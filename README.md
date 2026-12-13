@@ -39,6 +39,8 @@ is inspected.
   makes guest port 8765 `localhost:8765` on the host, and guest port 80 `localhost:9000`.
   Host side on 127.0.0.1 only, so other computers can't connect, but any program on your
   computer can. The guest can't use this to reach the host.
+- Locales: `C.UTF-8` by default, `en_US.UTF-8` is ready too. `sudo update-locale LANG=...`
+  sets the default for new sessions, `sudo dpkg-reconfigure locales` adds others.
 - Copying in tmux reaches the host clipboard (OSC 52), as it does over ssh. The guest can set
   the clipboard but never read it, and only plain text passes (no escape or control
   characters). Set `clipboard = false` in `machine.toml` if you don't trust a guest with it:

@@ -4,7 +4,7 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 
-PACKAGES=tmux,less,procps,ca-certificates,mount,sudo,passwd,curl
+PACKAGES=tmux,less,procps,ca-certificates,mount,sudo,passwd,curl,locales
 IMAGE_SIZE=1G
 FS_UUID=6c617a61-7265-7400-0000-000000000001
 
