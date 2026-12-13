@@ -115,6 +115,11 @@ enum Cmd {
         /// MAP or MAP:PATH (a folder covers what is inside) [default: all]
         items: Vec<String>,
     },
+    /// Open machine.toml in $VISUAL or $EDITOR, then check it
+    Edit {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+    },
     /// List machines
     List,
     /// Discard a machine's system changes (installed packages); /home is kept
@@ -189,6 +194,7 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
         }
         Cmd::Stop { machine } => stop(&Machine::resolve(&machine)?).map(ok),
         Cmd::Status { machine } => machine::status(&Machine::resolve(&machine)?).map(ok),
+        Cmd::Edit { machine } => edit(&Machine::resolve(&machine)?).map(ok),
         Cmd::List => machine::list().map(ok),
         Cmd::Reset { machine } => machine::reset(&Machine::resolve(&machine)?).map(ok),
     }
@@ -211,6 +217,39 @@ fn stop(m: &Machine) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(100));
     }
     println!("{} stopped.", m.display());
+    Ok(())
+}
+
+/// Opens machine.toml in the user's editor, then runs the checks start would.
+fn edit(m: &Machine) -> Result<(), String> {
+    m.require()?;
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .find(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| "vi".into());
+    // Through sh, like git: EDITOR may carry arguments ("emacsclient -t").
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("{editor} \"$1\""), "sh"])
+        .arg(m.config_path())
+        .status()
+        .map_err(|e| format!("sh: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "the editor ({editor}) failed; set VISUAL or EDITOR to the one you use"
+        ));
+    }
+    let config = m.load()?;
+    let names: Vec<String> = config.maps.keys().cloned().collect();
+    maps::resolve(m, &config, &names)
+        .map_err(|e| format!("{}: {e}", paths::tilde(&m.config_path())))?;
+    println!("machine.toml is fine.");
+    if m.running() {
+        println!(
+            "{} is running; changes apply at its next start.",
+            m.display()
+        );
+    }
     Ok(())
 }
 
@@ -298,5 +337,7 @@ mod tests {
         assert!(parse(&["start", "w", "--map", "a", "--map", "b"]).is_ok());
         assert!(parse(&["start", "w", "--map", "a", "--no-maps"]).is_err());
         assert!(parse(&["accept", "w", "p:.git/hooks"]).is_ok());
+        assert!(parse(&["edit", "w"]).is_ok());
+        assert!(parse(&["edit"]).is_err());
     }
 }

@@ -104,6 +104,7 @@ anywhere.
 
 ```
 lazaret init work --cpus 4 --memory 8G   # defaults: half the host's CPUs (up to 4), 2G memory
+lazaret edit work                        # open machine.toml in $EDITOR, then check it
 lazaret status work                      # settings, disk use, base, tmux sessions
 lazaret list                             # all machines
 lazaret attach work [session]            # another tmux session than 'main'
