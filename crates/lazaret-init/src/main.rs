@@ -88,6 +88,7 @@ fn run() -> Res<()> {
     net::loopback_up()?;
     let proxy = net::listen_proxy()?;
     thread::spawn(move || net::serve_proxy(proxy));
+    net::mark_guest();
 
     maps::remove_made_folders();
     let maps_disk = maps::mount_disk();

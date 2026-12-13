@@ -44,6 +44,7 @@ is inspected.
 - VMs inside a machine: `nested = true` in `machine.toml` gives the guest `/dev/kvm` (for
   `user` too, through the `kvm` group). Off by default: it gives the guest more of the host's
   KVM code to attack. The host needs nested KVM on (`/sys/module/kvm_intel/parameters/nested`).
+  A machine inside gets network through this machine's gateway, so the host's gateway decides.
 - Locales: `C.UTF-8` by default, `en_US.UTF-8` is ready too. `sudo update-locale LANG=...`
   sets the default for new sessions, `sudo dpkg-reconfigure locales` adds others.
 - Copying in tmux reaches the host clipboard (OSC 52), as it does over ssh. The guest can set
@@ -125,9 +126,9 @@ start = true            # sync at every start; otherwise: lazaret start work --m
 ```
 
 - At start, the host folder is copied into the guest; `attach` and `shell` wait until the copy
-  is there. After that, changes on either side reach the other within a second or two. When the machine stops, the guest sends its last changes
-  first. Guest folders made for a map are removed at the next start if still empty; folders
-  that were already there stay.
+  is there. After that, changes on either side reach the other within a second or two. When
+  the machine stops, the guest sends its last changes first. Guest folders made for a map are
+  removed at the next start if still empty; folders that were already there stay.
 - Deletes sync too: a file deleted in the guest is deleted on the host. A synced folder is a
   working copy; keep your real repository and backups elsewhere.
 - If a file changed on both sides, the host's version stays and the guest's is saved next to it

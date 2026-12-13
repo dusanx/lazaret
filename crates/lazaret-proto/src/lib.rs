@@ -19,6 +19,10 @@ pub const SYNC_PORT: u32 = 5002;
 pub const FORWARD_PORT: u32 = 5003;
 /// Host vsock port of the network gateway (guest to host; an HTTP proxy connection each).
 pub const GATEWAY_PORT: u32 = 6000;
+/// The guest's proxy port, which leads to the host gateway.
+pub const GUEST_PROXY: &str = "127.0.0.1:3128";
+/// Written by lazaret-init once the guest proxy listens; tells programs they run in a guest.
+pub const GUEST_MARKER: &str = "/run/lazaret/guest";
 
 /// Largest payload accepted or sent.
 pub const MAX_PAYLOAD: usize = 64 * 1024;

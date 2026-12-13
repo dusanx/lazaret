@@ -20,7 +20,7 @@ use rustix::net::{
 use crate::{Context, Res, vsock};
 
 /// Must match http_proxy in the base image (scripts/guest/customize-base.sh).
-pub const PROXY_ADDR: &str = "127.0.0.1:3128";
+pub const PROXY_ADDR: &str = lazaret_proto::GUEST_PROXY;
 /// After a failed accept (out of descriptors, say): don't spin.
 pub const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
@@ -141,6 +141,18 @@ fn to_guest_port(mut host: File) {
 
 pub fn listen_proxy() -> Res<TcpListener> {
     TcpListener::bind(PROXY_ADDR).ctx(&format!("listen on {PROXY_ADDR}"))
+}
+
+/// Lets a gateway in this guest (a nested machine's) send its connections to ours.
+pub fn mark_guest() {
+    let path = std::path::Path::new(lazaret_proto::GUEST_MARKER);
+    let res = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(path, format!("proxy {PROXY_ADDR}\n")));
+    if let Err(e) = res {
+        println!("lazaret-init: write {}: {e}", path.display());
+    }
 }
 
 fn forward(tcp: TcpStream) {
