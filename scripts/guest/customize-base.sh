@@ -9,6 +9,9 @@ printf '127.0.0.1\tlocalhost\n127.0.1.1\tlazaret\n::1\tlocalhost ip6-localhost i
 # Root inside the guest is not a security boundary (the VM is), so sudo needs no password.
 chroot "$root" useradd --uid 1000 --user-group --no-create-home --home-dir /home/user \
     --shell /bin/bash user
+# For /dev/kvm when the machine has nested = true (init sets the device's group).
+chroot "$root" groupadd --system kvm
+chroot "$root" usermod -aG kvm user
 echo 'user ALL=(ALL:ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/user"
 chmod 0440 "$root/etc/sudoers.d/user"
 # Empty password, not locked: chsh and friends accept Enter. Edited directly, since passwd

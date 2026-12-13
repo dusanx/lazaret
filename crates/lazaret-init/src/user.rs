@@ -17,6 +17,27 @@ pub const TTY_GID: u32 = 5;
 const SKEL: &str = "/etc/skel";
 const HOME_NEW: &str = "/home/.user.new";
 
+/// /dev/kvm (only with nested KVM) for the kvm group, as udev would set it.
+pub fn share_kvm() {
+    let dev = Path::new("/dev/kvm");
+    if !dev.exists() {
+        return;
+    }
+    let text = fs::read_to_string("/etc/group").unwrap_or_default();
+    let Some(gid) = text
+        .lines()
+        .find(|l| l.split(':').next() == Some("kvm"))
+        .and_then(|l| l.split(':').nth(2)?.parse().ok())
+    else {
+        return println!("lazaret-init: /dev/kvm: no kvm group; root only");
+    };
+    let res = chown(dev, Some(0), Some(gid))
+        .and_then(|()| fs::set_permissions(dev, fs::Permissions::from_mode(0o660)));
+    if let Err(e) = res {
+        println!("lazaret-init: /dev/kvm: {e}");
+    }
+}
+
 /// Creates the home directory on the home disk from /etc/skel, if it is missing.
 pub fn ensure_home() -> Res<()> {
     if fs::symlink_metadata(HOME).is_ok() {

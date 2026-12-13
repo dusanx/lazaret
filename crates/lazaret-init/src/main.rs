@@ -81,6 +81,7 @@ fn run() -> Res<()> {
     if let Err(e) = user::ensure_home() {
         println!("lazaret-init: {e}");
     }
+    user::share_kvm();
     // Its own thread: waiting for swapon needs the reaper, which runs at the end of run().
     thread::spawn(swap_on);
 

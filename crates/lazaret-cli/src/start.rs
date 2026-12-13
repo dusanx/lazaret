@@ -129,7 +129,14 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
             .arg("--initramfs")
             .arg(&runtime.initramfs)
             .args(["--cmdline", "console=ttyS0 quiet"])
-            .args(["--cpus", &format!("boot={}", config.cpus)])
+            .args([
+                "--cpus",
+                &format!(
+                    "boot={},nested={}",
+                    config.cpus,
+                    if config.nested { "on" } else { "off" }
+                ),
+            ])
             .args(["--memory", &format!("size={}M", config.memory.0 >> 20)])
             .arg("--disk")
             .arg(disk_arg(&base, ",readonly=on,sparse=off"))

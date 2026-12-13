@@ -121,6 +121,9 @@ pub struct Config {
     pub clipboard: bool,
     #[serde(default)]
     pub ports: Vec<PortMap>,
+    /// The guest may run VMs itself (nested KVM).
+    #[serde(default)]
+    pub nested: bool,
     #[serde(default)]
     pub maps: BTreeMap<String, MapConfig>,
 }
@@ -242,6 +245,9 @@ impl Config {
              # can connect). \"8765\" is the same port on both sides, \"9000:80\" is host 9000\n\
              # to guest 80. The guest server may listen on 127.0.0.1 or 0.0.0.0.\n\
              ports = [{}]\n\
+             # Lets this machine run VMs itself (/dev/kvm in the guest, for user too). It also\n\
+             # gives the guest more of the host's KVM code to attack: only for machines that need it.\n\
+             nested = {}\n\
              \n\
              [disks]\n\
              system = \"{}\"  # changes over the base: installed packages, edits outside /home\n\
@@ -261,6 +267,7 @@ impl Config {
                 })
                 .collect::<Vec<_>>()
                 .join(", "),
+            self.nested,
             self.disks.system,
             self.disks.home,
             self.disks.swap
@@ -333,9 +340,11 @@ mod tests {
                     guest: 80,
                 },
             ],
+            nested: true,
             maps: BTreeMap::new(),
         };
         let back = Config::parse(&config.to_toml()).unwrap();
+        assert!(back.nested);
         assert_eq!(back.ports, config.ports);
         assert_eq!((back.cpus, back.memory), (2, Size(2 << 30)));
         assert!(back.maps.is_empty());

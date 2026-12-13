@@ -232,6 +232,7 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
         },
         clipboard: true,
         ports: Vec::new(),
+        nested: false,
         maps: Default::default(),
     };
     config.check()?;
