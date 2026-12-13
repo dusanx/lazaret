@@ -111,6 +111,7 @@ name = "lazaret-gateway"
 version = "0.0.0"
 dependencies = [
  "lazaret-proto",
+ "toml",
 ]
 
 [[package]]

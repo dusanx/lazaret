@@ -29,10 +29,12 @@ local=localhost,127.0.0.1,::1
 cat > "$root/etc/profile.d/lazaret-proxy.sh" <<END
 export http_proxy=$proxy https_proxy=$proxy HTTP_PROXY=$proxy HTTPS_PROXY=$proxy
 export no_proxy=$local NO_PROXY=$local
+export NODE_USE_ENV_PROXY=1
 END
 printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$proxy" "$proxy" \
     > "$root/etc/apt/apt.conf.d/90lazaret-proxy"
-echo 'Defaults env_keep += "http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY"' \
+echo 'Defaults env_keep += "http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY' \
+    'NODE_USE_ENV_PROXY"' \
     > "$root/etc/sudoers.d/proxy"
 chmod 0440 "$root/etc/sudoers.d/proxy"
 

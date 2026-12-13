@@ -1,15 +1,18 @@
 //! The host side of the guest's network. The guest has no network card; its proxy port
 //! reaches this gateway over vsock, one connection per proxy connection.
 //!
-//! Policy for now: open. Any public address may be reached; loopback, private, link-local
-//! and other special addresses, and the host's own addresses, are always refused. Names are
-//! resolved here, on the host, and the connection goes to the exact address that was checked.
+//! The machine's firewall.toml decides each name (firewall.rs); loopback, private,
+//! link-local and other special addresses, and the host's own addresses, are always refused.
+//! Names are resolved here, on the host, and the connection goes to the exact address that
+//! was checked. A TLS tunnel must ask the server for the name it was opened for (sni.rs).
 //!
 //! Inside a Lazaret guest (a nested machine's gateway) there is no DNS and no network card:
 //! each connection goes to the guest's own proxy instead, so the outer gateway decides it.
 
 mod addr;
+pub mod firewall;
 mod http;
+mod sni;
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -23,8 +26,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use firewall::{Firewall, Verdict};
 use http::{MAX_HEAD, Request};
 use lazaret_proto::{GATEWAY_PORT, GUEST_MARKER, GUEST_PROXY};
+use sni::Hello;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
@@ -32,7 +37,7 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONNECTIONS: usize = 128;
 
 /// Serves the gateway for the VM whose hybrid vsock socket is `vsock_socket`, forever.
-pub fn serve(vsock_socket: &Path) -> Result<(), String> {
+pub fn serve(vsock_socket: &Path, firewall: Arc<Firewall>) -> Result<(), String> {
     // Cloud Hypervisor sends guest connections to host port P to "<socket>_P".
     let path = PathBuf::from(format!("{}_{GATEWAY_PORT}", vsock_socket.display()));
     let _ = fs::remove_file(&path);
@@ -41,7 +46,7 @@ pub fn serve(vsock_socket: &Path) -> Result<(), String> {
     let upstream = Path::new(GUEST_MARKER).exists().then_some(GUEST_PROXY);
     match upstream {
         Some(_) => log("inside a Lazaret machine: connections go through its own gateway"),
-        None => log("open to public addresses; local and private addresses refused"),
+        None => log("firewall.toml decides names; local and private addresses refused"),
     }
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
@@ -56,8 +61,9 @@ pub fn serve(vsock_socket: &Path) -> Result<(), String> {
             continue;
         }
         let done = Arc::clone(&active);
+        let firewall = Arc::clone(&firewall);
         let spawned = thread::Builder::new().spawn(move || {
-            handle(conn, upstream);
+            handle(conn, upstream, &firewall);
             done.fetch_sub(1, Ordering::SeqCst);
         });
         if spawned.is_err() {
@@ -68,7 +74,7 @@ pub fn serve(vsock_socket: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn handle(mut guest: UnixStream, upstream: Option<&str>) {
+fn handle(mut guest: UnixStream, upstream: Option<&str>, firewall: &Firewall) {
     let _ = guest.set_read_timeout(Some(HEAD_TIMEOUT));
     let (head, rest) = match read_head(&mut guest) {
         Ok(Some(parts)) => parts,
@@ -91,6 +97,11 @@ fn handle(mut guest: UnixStream, upstream: Option<&str>) {
     let (host, port) = match &request {
         Request::Connect { host, port } | Request::Http { host, port, .. } => (host.clone(), *port),
     };
+    if let Verdict::Deny(why) = firewall.check(&host) {
+        reply_error(&mut guest, 403, "Forbidden", &format!("{host}: {why}"));
+        log(&format!("refused {host}:{port}: {why}"));
+        return;
+    }
     let opened = match upstream {
         Some(up) => through(up, &host, port),
         None => open(&host, port).map(|(s, a)| (s, a.ip().to_string())),
@@ -103,21 +114,25 @@ fn handle(mut guest: UnixStream, upstream: Option<&str>) {
             return;
         }
     };
-    let (sent, head_len) = match &request {
+    let (sent, head_len, tls_name) = match &request {
         Request::Connect { .. } => (
             guest.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n"),
             0,
+            Some(host.as_str()),
         ),
-        Request::Http { head, .. } => (server.write_all(head), head.len() as u64),
+        Request::Http { head, .. } => (server.write_all(head), head.len() as u64, None),
     };
-    let sent = sent.and_then(|()| server.write_all(&rest));
     if sent.is_err() {
         return;
     }
-    let (up, down) = splice(guest, server);
+    let (up, down, refused) = splice(guest, server, rest, tls_name);
+    if let Some(why) = refused {
+        log(&format!("refused {host}:{port}: {why}"));
+        return;
+    }
     log(&format!(
         "{host}:{port} ({addr}): {} up, {} down",
-        size(head_len + rest.len() as u64 + up),
+        size(head_len + up),
         size(down)
     ));
 }
@@ -264,24 +279,75 @@ fn is_own(ip: IpAddr) -> bool {
     sock.local_addr().map_or(true, |a| a.ip() == ip)
 }
 
-/// Copies both ways until both sides are done; returns bytes sent up and down.
-fn splice(guest: UnixStream, server: TcpStream) -> (u64, u64) {
+/// Copies both ways until both sides are done, starting with `first` (guest bytes already
+/// read); returns bytes sent up and down, and why the tunnel was cut, if it was. With
+/// `tls_name`, a TLS start must ask for that name before anything goes up.
+fn splice(
+    guest: UnixStream,
+    server: TcpStream,
+    first: Vec<u8>,
+    tls_name: Option<&str>,
+) -> (u64, u64, Option<String>) {
     let (Ok(mut guest_read), Ok(mut server_write)) = (guest.try_clone(), server.try_clone()) else {
-        return (0, 0);
+        return (0, 0, None);
     };
+    let tls_name = tls_name.map(str::to_string);
     let upload = thread::Builder::new().spawn(move || {
-        let n = copy(&mut guest_read, &mut server_write);
+        let mut first = first;
+        if let Some(name) = tls_name
+            && let Err(why) = check_tls(&mut guest_read, &mut first, &name)
+        {
+            let _ = server_write.shutdown(Shutdown::Both);
+            let _ = guest_read.shutdown(Shutdown::Both);
+            return (0, Some(why));
+        }
+        if server_write.write_all(&first).is_err() {
+            let _ = server_write.shutdown(Shutdown::Both);
+            return (0, None);
+        }
+        let n = first.len() as u64 + copy(&mut guest_read, &mut server_write);
         let _ = server_write.shutdown(Shutdown::Write);
-        n
+        (n, None)
     });
     let Ok(upload) = upload else {
-        return (0, 0);
+        return (0, 0, None);
     };
     let (mut server, mut guest) = (server, guest);
     let down = copy(&mut server, &mut guest);
     let _ = guest.shutdown(Shutdown::Write);
-    let up = upload.join().unwrap_or(0);
-    (up, down)
+    let (up, refused) = upload.join().unwrap_or((0, None));
+    (up, down, refused)
+}
+
+/// Reads the tunnel's first bytes into `buf` until it is clear whether they are TLS, and if
+/// so, that the ClientHello asks for `name` (no name only for an IP address).
+fn check_tls(guest: &mut UnixStream, buf: &mut Vec<u8>, name: &str) -> Result<(), String> {
+    let mut chunk = [0u8; 4096];
+    loop {
+        match sni::client_hello(buf) {
+            None => {}
+            Some(Hello::NotTls) => return Ok(()),
+            Some(Hello::Name(Some(n))) if n == name => return Ok(()),
+            Some(Hello::Name(Some(n))) => {
+                return Err(format!(
+                    "TLS asked for another name: {}",
+                    escape(n.as_bytes())
+                ));
+            }
+            Some(Hello::Name(None)) if name.parse::<IpAddr>().is_ok() => return Ok(()),
+            Some(Hello::Name(None)) => return Err("TLS without a server name".into()),
+            Some(Hello::Bad(why)) => return Err(why.into()),
+        }
+        if buf.len() > sni::MAX_HELLO + 1024 {
+            return Err("ClientHello too large".into());
+        }
+        match guest.read(&mut chunk) {
+            Ok(0) if buf.is_empty() => return Ok(()),
+            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            _ => return Err("closed inside the ClientHello".into()),
+        }
+    }
 }
 
 /// Copies until the end or an error; returns the bytes moved either way.
@@ -375,6 +441,31 @@ mod tests {
             s.write_all(&buf[..n]).unwrap();
         });
         addr
+    }
+
+    fn tls_check(start: &[u8], name: &str) -> Result<(), String> {
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(start).unwrap();
+        drop(a);
+        let mut buf = Vec::new();
+        let r = check_tls(&mut b, &mut buf, name);
+        if r.is_ok() {
+            assert_eq!(buf, start);
+        }
+        r
+    }
+
+    #[test]
+    fn tls_must_ask_for_the_tunnel_name() {
+        use crate::sni::tests::{hello, sni};
+        assert!(tls_check(&hello(&[sni("example.com")]), "example.com").is_ok());
+        assert!(tls_check(&hello(&[sni("other.com")]), "example.com").is_err());
+        assert!(tls_check(&hello(&[]), "example.com").is_err());
+        assert!(tls_check(&hello(&[]), "93.184.215.14").is_ok());
+        assert!(tls_check(b"SSH-2.0-OpenSSH\r\n", "example.com").is_ok());
+        let h = hello(&[sni("example.com")]);
+        assert!(tls_check(&h[..20], "example.com").is_err());
+        assert!(tls_check(b"", "example.com").is_ok());
     }
 
     #[test]

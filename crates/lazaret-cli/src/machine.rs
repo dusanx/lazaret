@@ -56,6 +56,17 @@ impl Machine {
         }
     }
 
+    /// The name, or the folder's own name for a machine given as a path.
+    pub fn short_name(&self) -> String {
+        if self.named {
+            self.arg.clone()
+        } else {
+            self.dir
+                .file_name()
+                .map_or_else(|| self.arg.clone(), |n| n.to_string_lossy().into_owned())
+        }
+    }
+
     pub fn display(&self) -> String {
         if self.named {
             format!("{} ({})", self.arg, paths::tilde(&self.dir))
@@ -66,6 +77,23 @@ impl Machine {
 
     pub fn config_path(&self) -> PathBuf {
         self.dir.join("machine.toml")
+    }
+    pub fn firewall_path(&self) -> PathBuf {
+        self.dir.join("firewall.toml")
+    }
+
+    /// Writes firewall.toml if it is missing; true if it did.
+    pub fn ensure_firewall(&self) -> Result<bool, String> {
+        use lazaret_gateway::firewall::{Default, template};
+        let path = self.firewall_path();
+        if path.exists() {
+            return Ok(false);
+        }
+        // Inside a Lazaret machine, its own gateway already decides each name.
+        let nested = Path::new(lazaret_proto::GUEST_MARKER).exists();
+        let default = if nested { Default::Allow } else { Default::Ask };
+        fs::write(&path, template(default)).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(true)
     }
     pub fn system_disk(&self) -> PathBuf {
         self.dir.join("system.ext4")
@@ -248,6 +276,7 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
         disk::create_ext4(&m.system_disk(), config.disks.system.0, "lazaret-system")?;
         disk::create_ext4(&m.home_disk(), config.disks.home.0, "lazaret-home")?;
         copy_base(m, &base)?;
+        m.ensure_firewall()?;
         // Written last: a machine exists once its settings file does.
         fs::write(m.config_path(), config.to_toml()).map_err(|e| e.to_string())
     })();
@@ -259,6 +288,7 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
             "base.ext4",
             "system.base",
             "machine.toml",
+            "firewall.toml",
             "machine.lock",
             "system.ext4.new",
             "home.ext4.new",
@@ -362,6 +392,7 @@ pub fn status(m: &Machine) -> Result<(), String> {
         let label = if i == 0 { "Ports" } else { "" };
         out!("{label:<9} localhost:{} -> guest {}", p.host, p.guest);
     }
+    show_firewall(m);
     for (i, (name, path)) in [
         ("base", m.base_disk()),
         ("system", m.system_disk()),
@@ -394,6 +425,39 @@ pub fn status(m: &Machine) -> Result<(), String> {
     out!("Base      {} ({base_state}{missing})", cache::short(&base));
     show_maps(m, &config, running);
     Ok(())
+}
+
+fn show_firewall(m: &Machine) {
+    use lazaret_gateway::firewall::{self, Default};
+    let text = match fs::read_to_string(m.firewall_path()) {
+        Ok(text) => text,
+        Err(_) => {
+            out!("Firewall  none yet; the next start creates firewall.toml");
+            return;
+        }
+    };
+    match firewall::parse(&text) {
+        Ok(rules) => {
+            let now = firewall::now();
+            let live: Vec<bool> = rules
+                .hosts
+                .values()
+                .filter(|r| r.until.is_none_or(|u| now < u))
+                .map(|r| r.allow)
+                .collect();
+            let allowed = live.iter().filter(|&&a| a).count();
+            let default = match rules.default {
+                Default::Ask => "ask about",
+                Default::Allow => "allow",
+                Default::Deny => "deny",
+            };
+            out!(
+                "Firewall  {default} names not listed; {allowed} allowed, {} denied",
+                live.len() - allowed
+            );
+        }
+        Err(e) => out!("Firewall  firewall.toml: {}", firewall::one_line(&e)),
+    }
 }
 
 fn show_maps(m: &Machine, config: &Config, running: bool) {
@@ -510,7 +574,7 @@ fn remembered_file() -> Result<PathBuf, String> {
 }
 
 /// Machines created by path, so 'list' can show them.
-fn remembered() -> Result<Vec<PathBuf>, String> {
+pub fn remembered() -> Result<Vec<PathBuf>, String> {
     let text = fs::read_to_string(remembered_file()?).unwrap_or_default();
     Ok(text
         .lines()

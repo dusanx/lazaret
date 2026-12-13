@@ -135,6 +135,14 @@ fn valid_host(host: &str) -> Result<String, String> {
     if host.parse::<Ipv4Addr>().is_ok() {
         return Ok(host);
     }
+    if !valid_name(&host) {
+        return Err("malformed host name".into());
+    }
+    Ok(host)
+}
+
+/// A lowercase DNS name: ASCII letters, digits, '-' and '_' in labels.
+pub fn valid_name(host: &str) -> bool {
     let label_ok = |l: &str| {
         !l.is_empty()
             && l.len() <= 63
@@ -143,10 +151,7 @@ fn valid_host(host: &str) -> Result<String, String> {
             && l.bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
     };
-    if host.is_empty() || host.len() > MAX_HOST || !host.split('.').all(label_ok) {
-        return Err("malformed host name".into());
-    }
-    Ok(host)
+    !host.is_empty() && host.len() <= MAX_HOST && host.split('.').all(label_ok)
 }
 
 #[cfg(test)]

@@ -154,7 +154,7 @@ fn user_groups() -> Vec<rustix::process::Gid> {
 }
 
 /// Proxy settings for proxy-aware tools (the base image sets the same in /etc/profile.d).
-fn proxy_env() -> [(&'static str, String); 6] {
+fn proxy_env() -> [(&'static str, String); 7] {
     let proxy = format!("http://{}", crate::net::PROXY_ADDR);
     let local = "localhost,127.0.0.1,::1".to_string();
     [
@@ -164,6 +164,8 @@ fn proxy_env() -> [(&'static str, String); 6] {
         ("HTTPS_PROXY", proxy),
         ("no_proxy", local.clone()),
         ("NO_PROXY", local),
+        // Node's built-in fetch ignores the variables above without it (Node 24 and later).
+        ("NODE_USE_ENV_PROXY", "1".into()),
     ]
 }
 

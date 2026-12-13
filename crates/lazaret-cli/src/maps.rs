@@ -89,6 +89,12 @@ fn canonical(p: &Path) -> Option<PathBuf> {
 pub fn resolve(m: &Machine, config: &Config, names: &[String]) -> Result<Vec<Active>, String> {
     let home = paths::home()?;
     let mut keep_out = vec![("this machine", m.dir.clone())];
+    // Another machine's folder holds its firewall.toml: no guest may write it.
+    for dir in machine::remembered().unwrap_or_default() {
+        if dir != m.dir && dir.join("machine.toml").is_file() {
+            keep_out.push(("another machine", dir));
+        }
+    }
     for (what, dir) in [
         ("Lazaret's cache", paths::cache_dir()),
         ("Lazaret's data", paths::data_dir()),

@@ -22,6 +22,7 @@ use crate::config::Size;
 use crate::machine::Machine;
 use crate::maps::{self, Active};
 use crate::{control, disk, host, paths, sync};
+use lazaret_gateway::firewall::Firewall;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -65,6 +66,12 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
                 m.cli_arg()
             )
         })?;
+    }
+    if m.ensure_firewall()? {
+        say(&format!(
+            "Created {}: names it doesn't list are asked about.",
+            paths::tilde(&m.firewall_path())
+        ));
     }
     let rt = m.runtime_dir()?;
     let socket = m.socket()?;
@@ -111,15 +118,27 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
         let vmm_log =
             File::create(m.vmm_log()).map_err(|e| format!("{}: {e}", m.vmm_log().display()))?;
 
+        let terminal = crate::ask::interactive();
+        let dialog = crate::ask::dialog();
+        let asking = dialog.as_ref().map(|d| d.name());
+        let can_ask = terminal || dialog.is_some();
+        let firewall = Arc::new(Firewall::open(m.firewall_path(), can_ask)?);
+        let _keys = terminal.then(crate::ask::single_keys);
+
         step("Starting the VM");
         raise_open_files();
         {
             let socket = socket.clone();
+            let firewall = Arc::clone(&firewall);
             thread::spawn(move || {
-                if let Err(e) = lazaret_gateway::serve(&socket) {
+                if let Err(e) = lazaret_gateway::serve(&socket, firewall) {
                     say(&format!("gateway: {e}"));
                 }
             });
+        }
+        if can_ask {
+            let name = m.short_name();
+            thread::spawn(move || crate::ask::serve(firewall, name, terminal, dialog));
         }
         let stop_requests = stop_signals()?;
 
@@ -170,7 +189,7 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
         match wait_ready(&mut child, &m.serial_log(), &stop_requests) {
             Ready::Yes => {
                 let ports = crate::forward::start(&socket, &config.ports);
-                banner(m, &active, &ports);
+                banner(m, &active, &ports, terminal, asking);
                 let done = Arc::new(AtomicBool::new(false));
                 let tail = {
                     let (log, done) = (m.serial_log(), Arc::clone(&done));
@@ -377,7 +396,13 @@ fn run_until_stopped(
     }
 }
 
-fn banner(m: &Machine, active: &[Active], ports: &[crate::config::PortMap]) {
+fn banner(
+    m: &Machine,
+    active: &[Active],
+    ports: &[crate::config::PortMap],
+    terminal: bool,
+    dialog: Option<&str>,
+) {
     let arg = m.cli_arg();
     let (attach, shell, stop) = (
         format!("lazaret attach {arg}"),
@@ -392,8 +417,15 @@ fn banner(m: &Machine, active: &[Active], ports: &[crate::config::PortMap]) {
          \x20 {shell:<w$}plain shell (like ssh)\n\
          \x20 {stop:<w$}power off (Ctrl-C here does the same)\n\
          \n\
-         Network: through the gateway only (HTTP proxy in the guest); public addresses allowed,\n\
-         local and private addresses refused. Gateway lines below show each connection."
+         Network: through the gateway only (HTTP proxy in the guest). firewall.toml decides each\n\
+         name ('lazaret edit {arg} --firewall'); local and private addresses are always refused.\n\
+         Gateway lines below show each connection{}.",
+        match (terminal, dialog) {
+            (true, Some(d)) => format!(", and questions about names it doesn't list (also in {d})"),
+            (true, None) => ", and questions about names it doesn't list".into(),
+            (false, Some(d)) => format!("; names it doesn't list are asked in {d}"),
+            (false, None) => "; names it doesn't list are denied (no terminal to ask in)".into(),
+        }
     ));
     if !ports.is_empty() {
         say("\nGuest ports on this computer:");

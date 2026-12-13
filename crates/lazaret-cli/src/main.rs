@@ -8,6 +8,7 @@ macro_rules! out {
     }};
 }
 
+mod ask;
 mod attach;
 mod cache;
 mod config;
@@ -127,6 +128,9 @@ enum Cmd {
     Edit {
         #[arg(help = MACHINE_HELP)]
         machine: String,
+        /// Open firewall.toml instead: which names the guest may reach
+        #[arg(long)]
+        firewall: bool,
     },
     /// List machines
     List,
@@ -206,7 +210,7 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
         }
         Cmd::Stop { machine } => stop(&Machine::resolve(&machine)?).map(ok),
         Cmd::Status { machine } => machine::status(&Machine::resolve(&machine)?).map(ok),
-        Cmd::Edit { machine } => edit(&Machine::resolve(&machine)?).map(ok),
+        Cmd::Edit { machine, firewall } => edit(&Machine::resolve(&machine)?, firewall).map(ok),
         Cmd::List => machine::list().map(ok),
         Cmd::Reset { machine } => machine::reset(&Machine::resolve(&machine)?).map(ok),
     }
@@ -265,8 +269,14 @@ fn stop(m: &Machine) -> Result<(), String> {
 }
 
 /// Opens machine.toml in the user's editor, then runs the checks start would.
-fn edit(m: &Machine) -> Result<(), String> {
+fn edit(m: &Machine, firewall: bool) -> Result<(), String> {
     m.require()?;
+    let path = if firewall {
+        m.ensure_firewall()?;
+        m.firewall_path()
+    } else {
+        m.config_path()
+    };
     let editor = ["VISUAL", "EDITOR"]
         .iter()
         .filter_map(|v| std::env::var(v).ok())
@@ -275,13 +285,23 @@ fn edit(m: &Machine) -> Result<(), String> {
     // Through sh, like git: EDITOR may carry arguments ("emacsclient -t").
     let status = std::process::Command::new("/bin/sh")
         .args(["-c", &format!("{editor} \"$1\""), "sh"])
-        .arg(m.config_path())
+        .arg(&path)
         .status()
         .map_err(|e| format!("sh: {e}"))?;
     if !status.success() {
         return Err(format!(
             "the editor ({editor}) failed; set VISUAL or EDITOR to the one you use"
         ));
+    }
+    if firewall {
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        lazaret_gateway::firewall::parse(&text)
+            .map_err(|e| format!("{}: {e}", paths::tilde(&path)))?;
+        out!("firewall.toml is fine.");
+        if m.running() {
+            out!("{} is running; the new rules are in force.", m.display());
+        }
+        return Ok(());
     }
     let config = m.load()?;
     let names: Vec<String> = config.maps.keys().cloned().collect();
@@ -382,6 +402,7 @@ mod tests {
         assert!(parse(&["start", "w", "--map", "a", "--no-maps"]).is_err());
         assert!(parse(&["accept", "w", "p:.git/hooks"]).is_ok());
         assert!(parse(&["edit", "w"]).is_ok());
+        assert!(parse(&["edit", "w", "--firewall"]).is_ok());
         assert!(parse(&["edit"]).is_err());
     }
 }

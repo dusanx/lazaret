@@ -13,11 +13,10 @@ held and inspected before anything entered port. The VM is the quarantine, and w
 is inspected.
 
 > **Status: early, but in daily use.** The author runs Claude Code in it every day: terminals,
-> synced folders, ports and the network gateway all work. Not done yet: a network policy (any
-> public address is allowed today) and keeping credentials out of the VM (the agent's login
-> token lives inside). Until both are in, treat it as isolation from your machine, not from
-> the internet. Expect changes to the machine folder layout; synced folders sync deletes, so
-> keep your own backups.
+> synced folders, ports, the network gateway and its firewall all work. Not done yet: keeping
+> credentials out of the VM (the agent's login token lives inside, and anything in the guest
+> can use it on the sites you allow). Expect changes to the machine folder layout; synced
+> folders sync deletes, so keep your own backups.
 
 ## What works today
 
@@ -31,7 +30,9 @@ is inspected.
 - Network through a gateway on the host. Tools that use `http_proxy`/`https_proxy` (apt, curl,
   pip, npm, cargo, git over https) work. The gateway resolves names itself, refuses loopback,
   private and link-local addresses (your LAN, your host, cloud metadata), and logs every
-  connection. Tools that ignore the proxy (ssh, raw TCP) have no way out yet.
+  connection. Each machine's `firewall.toml` decides which names the guest may reach, and asks
+  you about the rest (see [Network](#network)). Tools that ignore the proxy have no way out;
+  see [Network](#network) for ssh and other plain TCP.
 - Host folders synced into the guest, both ways. Guest changes to files that would run code on
   the host, like `.git/hooks`, are held until you review them.
 - Guest terminal output is filtered. Colours and cursor movement pass; notifications, links,
@@ -55,7 +56,7 @@ is inspected.
 
 ## Design
 
-- **No network card.** All traffic goes through a gateway on the host. Later it decides by name
+- **No network card.** All traffic goes through a gateway on the host, which decides by name
   what is allowed.
 - **Credentials stay out of the VM.** Planned: the gateway adds them to requests on the way out,
   only for the host they belong to.
@@ -106,11 +107,62 @@ anywhere.
 ```
 lazaret init work --cpus 4 --memory 8G   # defaults: half the host's CPUs (up to 4), 2G memory
 lazaret edit work                        # open machine.toml in $EDITOR, then check it
+lazaret edit work --firewall             # the same for firewall.toml (see Network)
 lazaret status work                      # settings, disk use, base, tmux sessions
 lazaret list                             # all machines
 lazaret attach work [session]            # another tmux session than 'main'
 lazaret reset work                       # throw away installed packages; /home is kept
 ```
+
+## Network
+
+Each machine has a `firewall.toml` next to its `machine.toml`. It lists which names the guest
+may reach; changes apply to new connections at once, also while the machine runs. A broken
+edit keeps the rules in force and says so in the `lazaret start` terminal.
+
+```toml
+default = "ask"        # names with no rule: "ask", "allow" or "deny"
+hours = 12             # how long an "a" or "d" answer lasts
+
+[hosts]
+"github.com" = "allow"                              # that name only
+"*.github.com" = "allow"                            # every name under it, not github.com
+"gist.github.com" = "deny"                          # the most specific rule wins
+"example.org" = "allow until 2026-12-31 18:00 UTC"  # ignored after that time
+```
+
+For a name with no rule, the `lazaret start` terminal asks, rings the bell, and shows the count in
+its window title. The connection waits up to 15 seconds for one key:
+
+```
+gateway: work wants to reach deb.debian.org (15s, then denied)
+         a allow 12h  A allow always  r allow this run  d deny 12h  D deny always  R deny this run
+```
+
+`a`, `A`, `d` and `D` add a line to `firewall.toml`; `r` and `R` last until the machine stops.
+With no answer the connection is refused and a 5-minute deny is added, marked `# no answer`;
+change that line to settle the name.
+
+On a desktop the same question also opens as a small window; answering in either place closes
+it. The window is GTK 4 through Python (`python3-gi` and GTK 4's introspection data), with
+`zenity` as the fallback. Its buttons and keys wait a second before they count, and Enter or
+Space never answer, so typing elsewhere can't answer by accident. `LAZARET_DIALOG=gtk` or
+`zenity` picks one, `0` turns the window off. For window rules, the GTK window's app id is
+`org.lazaret.Question`. Questions appear only in the start terminal and the dialog, never in
+`attach` or `shell`, where the guest could print a fake one. Without a terminal to ask in (output
+redirected), names with no rule are refused.
+
+- New machines start with `default = "ask"` and commented-out rules for common package sources
+  and GitHub. A machine without the file gets the same at its next start.
+- Local and private addresses stay refused whatever the file says.
+- A TLS connection must ask the server for the name it was allowed for (the name in the TLS
+  ClientHello), so an allowed name can't be used to reach another site on the same servers.
+- A machine made inside another machine starts with `default = "allow"`: the outer machine's
+  gateway already decides each name.
+- Plain TCP (ssh, databases) goes through the same gateway with a proxy command, and the same
+  rules apply. For ssh, after `sudo apt install openssh-client netcat-openbsd`:
+  `ssh -o ProxyCommand='nc -X connect -x 127.0.0.1:3128 %h %p' host`. Tools that can't use a
+  proxy have no network at all; that is on purpose.
 
 ## Synced folders
 
@@ -167,10 +219,10 @@ Each machine has its own copy of the base. Rebuilding the base doesn't change ex
 
 On the host:
 
-- **A machine folder** holds `machine.toml`, the disks, the guest log (`serial.log`), and
-  `held/` once folders are synced. It is a complete backup of the machine. Copy it
-  while the machine is stopped, with a tool that keeps sparse files (`cp -a --sparse=always`,
-  `rsync -aS`, `tar -S`), or the 32G disks become 32G files.
+- **A machine folder** holds `machine.toml`, `firewall.toml`, the disks, the guest log
+  (`serial.log`), and `held/` once folders are synced. It is a complete backup of the machine.
+  Copy it while the machine is stopped, with a tool that keeps sparse files
+  (`cp -a --sparse=always`, `rsync -aS`, `tar -S`), or the 32G disks become 32G files.
 - **Build files** (downloads, images, the hypervisor, kernel and init) live in
   `~/.cache/lazaret`; set `LAZARET_CACHE` to move them. `make distclean` removes them and
   machines are not affected, but they need `make build` again before they start. The build
