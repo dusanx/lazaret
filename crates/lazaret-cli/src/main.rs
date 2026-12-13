@@ -1,5 +1,13 @@
 //! The `lazaret` command.
 
+/// println that ignores a closed stdout, as in `lazaret status | head -2`.
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($t)*);
+    }};
+}
+
 mod attach;
 mod cache;
 mod config;
@@ -252,7 +260,7 @@ fn stop(m: &Machine) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    println!("{} stopped.", m.display());
+    out!("{} stopped.", m.display());
     Ok(())
 }
 
@@ -279,9 +287,9 @@ fn edit(m: &Machine) -> Result<(), String> {
     let names: Vec<String> = config.maps.keys().cloned().collect();
     maps::resolve(m, &config, &names)
         .map_err(|e| format!("{}: {e}", paths::tilde(&m.config_path())))?;
-    println!("machine.toml is fine.");
+    out!("machine.toml is fine.");
     if m.running() {
-        println!(
+        out!(
             "{} is running; changes apply at its next start.",
             m.display()
         );
@@ -293,17 +301,17 @@ fn held(m: &Machine) -> Result<(), String> {
     m.require()?;
     let all = maps::held(m);
     if all.is_empty() {
-        println!("No held changes.");
+        out!("No held changes.");
         return Ok(());
     }
-    println!(
+    out!(
         "Guest changes to protected paths, kept in {}:",
         paths::tilde(&m.held_dir())
     );
     for h in &all {
-        println!("  {}", maps::describe(h));
+        out!("  {}", maps::describe(h));
     }
-    println!(
+    out!(
         "Look at them there, then: lazaret accept {0} [MAP[:PATH]]... or lazaret drop {0} [MAP[:PATH]]...",
         m.cli_arg()
     );
@@ -319,7 +327,7 @@ fn review(m: &Machine, items: &[String], accept: bool) -> Result<(), String> {
         .filter(|h| items.is_empty() || items.iter().any(|i| maps::matches(i, h)))
         .collect();
     if chosen.is_empty() {
-        println!("No held changes match.");
+        out!("No held changes match.");
         return Ok(());
     }
     let mut failed = false;
@@ -335,7 +343,7 @@ fn review(m: &Machine, items: &[String], accept: bool) -> Result<(), String> {
             maps::forget(m, h)
         };
         match result {
-            Ok(()) => println!(
+            Ok(()) => out!(
                 "{} {}",
                 if accept { "accepted" } else { "dropped " },
                 maps::describe(h)

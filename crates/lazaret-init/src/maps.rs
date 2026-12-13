@@ -85,7 +85,7 @@ pub fn mount_disk() -> bool {
                 MAPS_ROOT,
                 "ext4",
                 MountFlags::NOSUID | MountFlags::NODEV,
-                None,
+                Some(c"discard"),
             )
             .ctx("mount maps disk")
         });

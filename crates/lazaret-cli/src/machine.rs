@@ -272,7 +272,7 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
     if !m.named {
         remember(&m.dir)?;
     }
-    println!(
+    out!(
         "Created {}: {} CPUs, {} memory, disks system {} and home {} (sparse), swap {}.",
         m.display(),
         config.cpus,
@@ -281,8 +281,8 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
         config.disks.home,
         config.disks.swap
     );
-    println!("Settings: {}", paths::tilde(&m.config_path()));
-    println!("Start it with: lazaret start {}", m.cli_arg());
+    out!("Settings: {}", paths::tilde(&m.config_path()));
+    out!("Start it with: lazaret start {}", m.cli_arg());
     Ok(())
 }
 
@@ -293,11 +293,11 @@ pub fn reset(m: &Machine) -> Result<(), String> {
     let base = cache::current_base()?;
     disk::create_ext4(&m.system_disk(), config.disks.system.0, "lazaret-system")?;
     copy_base(m, &base)?;
-    println!(
+    out!(
         "Discarded the system changes of {} (installed packages, edits outside /home).",
         m.display()
     );
-    println!(
+    out!(
         "/home is kept. The next start begins from the current base ({}).",
         cache::short(&base)
     );
@@ -321,7 +321,7 @@ pub fn copy_base(m: &Machine, hash: &str) -> Result<(), String> {
 pub fn status(m: &Machine) -> Result<(), String> {
     let config = m.load()?;
     let running = m.running();
-    println!("Machine   {}", m.display());
+    out!("Machine   {}", m.display());
     let state = if running {
         let pid = m
             .runtime_dir()
@@ -334,13 +334,13 @@ pub fn status(m: &Machine) -> Result<(), String> {
     } else {
         "stopped".to_string()
     };
-    println!("State     {state}");
-    println!("CPUs      {}", config.cpus);
+    out!("State     {state}");
+    out!("CPUs      {}", config.cpus);
     let swap = match config.disks.swap {
         Size(0) => "no swap".to_string(),
         s => format!("swap {s}"),
     };
-    println!("Memory    {} ({swap})", config.memory);
+    out!("Memory    {} ({swap})", config.memory);
     for (i, (name, path)) in [
         ("base", m.base_disk()),
         ("system", m.system_disk()),
@@ -354,9 +354,9 @@ pub fn status(m: &Machine) -> Result<(), String> {
         let size = disk::apparent(&path).map(Size);
         match (used, size) {
             (Some(used), Some(size)) => {
-                println!("{label:<9} {name:<7} {size} ({used} used on the host)")
+                out!("{label:<9} {name:<7} {size} ({used} used on the host)")
             }
-            _ => println!("{label:<9} {name:<7} missing"),
+            _ => out!("{label:<9} {name:<7} missing"),
         }
     }
     let base = m.base().unwrap_or_else(|e| format!("unknown ({e})"));
@@ -370,7 +370,7 @@ pub fn status(m: &Machine) -> Result<(), String> {
     } else {
         ", not in the machine folder yet: the next start copies it"
     };
-    println!("Base      {} ({base_state}{missing})", cache::short(&base));
+    out!("Base      {} ({base_state}{missing})", cache::short(&base));
     if running {
         let sessions = m
             .socket()
@@ -383,7 +383,7 @@ pub fn status(m: &Machine) -> Result<(), String> {
                 }
             })
             .unwrap_or_else(|e| format!("unknown ({e})"));
-        println!("Sessions  {sessions}");
+        out!("Sessions  {sessions}");
     }
     show_maps(m, &config, running);
     Ok(())
@@ -417,11 +417,11 @@ fn show_maps(m: &Machine, config: &Config, running: bool) {
         })
         .collect();
     for (i, line) in maps::show(&rows).iter().enumerate() {
-        println!("{:<9} {line}", if i == 0 { "Maps" } else { "" });
+        out!("{:<9} {line}", if i == 0 { "Maps" } else { "" });
     }
     let held = maps::held(m).len();
     if held > 0 {
-        println!(
+        out!(
             "Held      {held} guest change(s) to protected paths; see: lazaret held {}",
             m.cli_arg()
         );
@@ -438,7 +438,7 @@ fn show_maps(m: &Machine, config: &Config, running: bool) {
         })
         .unwrap_or(0);
     if unsynced > 0 {
-        println!(
+        out!(
             "Unsynced  {unsynced} guest copy(ies) of synced folders kept after a run that ended without a final sync (maps-unsynced-*.ext4)"
         );
     }
@@ -465,7 +465,7 @@ pub fn list() -> Result<(), String> {
     }
     machines.retain(Machine::exists);
     if machines.is_empty() {
-        println!("No machines yet. Create one with: lazaret init <name>");
+        out!("No machines yet. Create one with: lazaret init <name>");
         return Ok(());
     }
     // Machines created by path have no name: they are used by their path.
@@ -476,9 +476,12 @@ pub fn list() -> Result<(), String> {
         .max()
         .unwrap_or(0)
         .max(4);
-    println!(
+    out!(
         "{:<w$}  {:<7}  {:>4}  {:<8}  PATH",
-        "NAME", "STATE", "CPUS", "MEMORY"
+        "NAME",
+        "STATE",
+        "CPUS",
+        "MEMORY"
     );
     for m in &machines {
         let (cpus, memory) = match m.load() {
@@ -486,7 +489,7 @@ pub fn list() -> Result<(), String> {
             Err(_) => ("?".into(), "broken".into()),
         };
         let state = if m.running() { "running" } else { "stopped" };
-        println!(
+        out!(
             "{:<w$}  {state:<7}  {cpus:>4}  {memory:<8}  {}",
             name(m),
             paths::tilde(&m.dir)
