@@ -12,10 +12,12 @@ The name comes from the lazaretto, the harbour quarantine station where ships an
 held and inspected before anything entered port. The VM is the quarantine, and what leaves it
 is inspected.
 
-> **Status: experimental, early development.** Lazaret boots a VM, gives you terminals in it,
-> lets it reach the network through a gateway on the host, and syncs host folders into it.
-> There is no network policy yet (any public address is allowed) and no credential handling.
-> Don't rely on it for security yet.
+> **Status: early, but in daily use.** The author runs Claude Code in it every day: terminals,
+> synced folders, ports and the network gateway all work. Not done yet: a network policy (any
+> public address is allowed today) and keeping credentials out of the VM (the agent's login
+> token lives inside). Until both are in, treat it as isolation from your machine, not from
+> the internet. Expect changes to the machine folder layout; synced folders sync deletes, so
+> keep your own backups.
 
 ## What works today
 
