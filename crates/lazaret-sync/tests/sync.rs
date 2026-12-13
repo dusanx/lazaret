@@ -500,3 +500,63 @@ fn mkdirs_notes_only_what_it_made() {
     assert!(base.join("a/b/c/d").is_dir());
     let _ = fs::remove_dir_all(&base);
 }
+
+/// Records what the host hears about the guest's mount; the guest's mount fails if `refuse`.
+#[derive(Clone, Default)]
+struct Mounts {
+    refuse: Option<String>,
+    heard: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl Hooks for Mounts {
+    fn log(&self, _: &str) {}
+    fn ready(&self, _: usize) -> Result<(), String> {
+        self.refuse.clone().map_or(Ok(()), Err)
+    }
+    fn mounted(&self, _: usize, error: Option<&str>) {
+        self.heard.lock().unwrap().push(error.map(str::to_string));
+    }
+}
+
+#[test]
+fn host_hears_whether_the_guest_mounted() {
+    for refuse in [None, Some("not empty".to_string())] {
+        let base = dir(&format!("mounted-{}", refuse.is_some()));
+        let (h, g) = (base.join("host"), base.join("guest"));
+        fs::create_dir_all(&h).unwrap();
+        fs::create_dir_all(&g).unwrap();
+        fs::write(h.join("f"), "x").unwrap();
+        let (hs, gs) = UnixStream::pair().unwrap();
+        let host_hooks = Mounts::default();
+        let guest_hooks = Mounts {
+            refuse: refuse.clone(),
+            ..Mounts::default()
+        };
+        let host = engine::start(
+            Side::Host,
+            vec![host_spec(&base, &[])],
+            Box::new(host_hooks.clone()),
+            Box::new(hs.try_clone().unwrap()),
+            Box::new(hs),
+        );
+        let guest = engine::start(
+            Side::Guest,
+            vec![MapSpec {
+                id: 0,
+                name: "m".into(),
+                root: Root::open(&g, None).unwrap(),
+                protect: Protect::default(),
+                held: None,
+            }],
+            Box::new(guest_hooks),
+            Box::new(gs.try_clone().unwrap()),
+            Box::new(gs),
+        );
+        wait_for("mount report", || {
+            !host_hooks.heard.lock().unwrap().is_empty()
+        });
+        assert_eq!(*host_hooks.heard.lock().unwrap(), vec![refuse]);
+        host.stop();
+        guest.stop();
+    }
+}

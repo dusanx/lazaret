@@ -282,6 +282,7 @@ fn show_maps(active: &[Active]) {
     for line in maps::show(&rows) {
         say(&format!("  {line}"));
     }
+    say("attach and shell wait until the first copy is in the guest.");
 }
 
 fn disk_arg(path: &Path, extra: &str) -> String {

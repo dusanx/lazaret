@@ -21,6 +21,13 @@ use crate::text::escape_log;
 
 const HANDSHAKE: Duration = Duration::from_secs(10);
 pub const STATE_FILE: &str = "maps.state";
+const STARTING: &str = "starting";
+const FIRST_COPY: &str = "first copy";
+
+/// True while a map's first copy is not in place yet; sessions wait for it.
+pub fn copying(state: &str) -> bool {
+    state == STARTING || state == FIRST_COPY
+}
 
 pub struct Session {
     sync: engine::Sync,
@@ -43,12 +50,29 @@ impl State {
         let text: String = rows.iter().map(|(n, s)| format!("{n}\t{s}\n")).collect();
         let _ = fs::write(&self.file, text);
     }
+
+    /// Maps still copying end in `state`; returns their names.
+    fn end_copies(&self, state: &str) -> Vec<String> {
+        let names: Vec<String> = {
+            let rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
+            rows.iter()
+                .filter(|r| copying(&r.1))
+                .map(|r| r.0.clone())
+                .collect()
+        };
+        for n in &names {
+            self.set(n, state);
+        }
+        names
+    }
 }
 
 struct HostHooks {
     state: Arc<State>,
     names: Vec<String>,
     started: Instant,
+    /// Files and bytes of each map's first copy, reported once the guest has it in place.
+    sent: Mutex<Vec<(u64, u64)>>,
 }
 
 impl Hooks for HostHooks {
@@ -57,13 +81,35 @@ impl Hooks for HostHooks {
     }
 
     fn copied(&self, map: usize, files: u64, bytes: u64) {
+        let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = sent.get_mut(map) {
+            *s = (files, bytes);
+        }
+    }
+
+    fn mounted(&self, map: usize, error: Option<&str>) {
         let name = &self.names[map];
+        if let Some(e) = error {
+            let e = escape_log(e.as_bytes());
+            say(&format!(
+                "\x1b[33msync: {name}: the guest could not use the first copy: {e}\n\
+                 This folder is not synced in this run.\x1b[0m"
+            ));
+            self.state.set(name, &format!("failed: {e}"));
+            return;
+        }
+        let (files, bytes) = self.sent.lock().unwrap_or_else(|e| e.into_inner())[map];
         say(&format!(
             "\x1b[36msync: {name}: first copy done, {files} files, {} in {:.1}s; now syncing both ways\x1b[0m",
             Size(bytes).human(),
             self.started.elapsed().as_secs_f32()
         ));
         self.state.set(name, "in sync");
+    }
+
+    fn stopped(&self, why: &str) {
+        self.state
+            .end_copies(&format!("stopped: {}", escape_log(why.as_bytes())));
     }
 }
 
@@ -90,8 +136,19 @@ pub fn begin(
         rows: Mutex::new(Vec::new()),
     });
     for a in maps {
-        state.set(&a.name, "starting");
+        state.set(&a.name, STARTING);
     }
+    connect(socket, m, maps, &state).inspect_err(|e| {
+        state.end_copies(&format!("failed: {e}"));
+    })
+}
+
+fn connect(
+    socket: &Path,
+    m: &Machine,
+    maps: &[Active],
+    state: &Arc<State>,
+) -> Result<Option<Session>, String> {
     let mut stream = crate::hybrid_vsock::connect(socket, SYNC_PORT)?;
     stream
         .set_read_timeout(Some(HANDSHAKE))
@@ -140,14 +197,15 @@ pub fn begin(
             held: Some(m.held_dir().join(&a.name)),
         });
         names.push(a.name.clone());
-        state.set(&a.name, "first copy");
+        state.set(&a.name, FIRST_COPY);
     }
     if specs.is_empty() {
         return Ok(None);
     }
     let clone = || stream.try_clone().map_err(|e| e.to_string());
     let hooks = HostHooks {
-        state,
+        state: Arc::clone(state),
+        sent: Mutex::new(vec![(0, 0); names.len()]),
         names,
         started: Instant::now(),
     };

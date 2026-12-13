@@ -58,6 +58,10 @@ pub trait Hooks: Send + std::marker::Sync + 'static {
     }
     /// Host: the first copy of a map was sent.
     fn copied(&self, _map: usize, _files: u64, _bytes: u64) {}
+    /// Host: the guest made the first copy visible, or could not (error).
+    fn mounted(&self, _map: usize, _error: Option<&str>) {}
+    /// The connection ended without stop(): nothing syncs any more.
+    fn stopped(&self, _why: &str) {}
 }
 
 #[derive(Default, Debug)]
@@ -135,6 +139,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 enum Cmd {
     Scan(usize),
+    Mounted(usize, Option<String>),
     Flush,
     Stop,
 }
@@ -268,10 +273,16 @@ fn read_loop(sh: &Shared, mut r: Box<dyn Read + Send>, tx: &Sender<Cmd>) {
     if let Some(inc) = incoming.take() {
         drop_temp(sh, &inc);
     }
-    if let Err(e) = result
-        && !sh.closed.load(Ordering::SeqCst)
-    {
-        sh.log(&format!("sync stopped: {e}"));
+    if !sh.closed.load(Ordering::SeqCst) {
+        // A clean end is the guest powering off: not worth a log line.
+        let why = match result {
+            Ok(()) => "the connection closed".to_string(),
+            Err(e) => {
+                sh.log(&format!("sync stopped: {e}"));
+                e
+            }
+        };
+        sh.hooks.stopped(&why);
     }
     sh.closed.store(true, Ordering::SeqCst);
     let _ = tx.send(Cmd::Stop);
@@ -356,10 +367,18 @@ fn receive(
             match sh.hooks.ready(i) {
                 Ok(()) => {
                     sh.maps[i].ready.store(true, Ordering::SeqCst);
+                    let _ = tx.send(Cmd::Mounted(i, None));
                     let _ = tx.send(Cmd::Scan(i));
                 }
-                Err(e) => sh.log(&format!("map {}: {e}", sh.maps[i].name)),
+                Err(e) => {
+                    sh.log(&format!("map {}: {e}", sh.maps[i].name));
+                    let _ = tx.send(Cmd::Mounted(i, Some(e)));
+                }
             }
+        }
+        Msg::Mounted { map, error } if !guest => {
+            let i = map_of(sh, map)?;
+            sh.hooks.mounted(i, error.as_deref());
         }
         Msg::Flushed if guest => sh.flushed.store(true, Ordering::SeqCst),
         Msg::Flush if !guest => sh.flush_asked.store(true, Ordering::SeqCst),
@@ -821,6 +840,7 @@ fn send_loop(sh: &Shared, mut w: Box<dyn Write + Send>, rx: &Receiver<Cmd>) {
     if let Err(e) = send_until_stopped(sh, &mut w, rx) {
         if !sh.closed.load(Ordering::SeqCst) {
             sh.log(&format!("sync stopped: {e}"));
+            sh.hooks.stopped(&e);
         }
         sh.closed.store(true, Ordering::SeqCst);
     }
@@ -851,6 +871,10 @@ fn send_until_stopped(sh: &Shared, w: &mut dyn Write, rx: &Receiver<Cmd>) -> Res
                 Ok(Cmd::Scan(i)) => {
                     full[i] = true;
                     now = true;
+                }
+                Ok(Cmd::Mounted(i, error)) => {
+                    let map = sh.maps[i].id;
+                    send(sh, w, &Msg::Mounted { map, error })?;
                 }
                 Ok(Cmd::Flush) => {
                     for i in 0..n {

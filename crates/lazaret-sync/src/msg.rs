@@ -56,6 +56,11 @@ pub enum Msg {
     Ready {
         map: u16,
     },
+    /// Guest: the first copy of a map is in place (error None), or could not be used.
+    Mounted {
+        map: u16,
+        error: Option<String>,
+    },
     /// Guest: everything up to here is sent; host replies Flushed once it is applied.
     Flush,
     Flushed,
@@ -244,6 +249,11 @@ impl Msg {
             Msg::Flush => 10,
             Msg::Flushed => 11,
             Msg::FileAbort => 12,
+            Msg::Mounted { map, error } => {
+                o.u16(*map);
+                o.text(error.as_deref().unwrap_or(""));
+                13
+            }
         };
         (t, o.0)
     }
@@ -318,6 +328,14 @@ impl Msg {
             10 => Msg::Flush,
             11 => Msg::Flushed,
             12 => Msg::FileAbort,
+            13 => {
+                let map = i.u16()?;
+                let e = i.text()?;
+                Msg::Mounted {
+                    map,
+                    error: (!e.is_empty()).then_some(e),
+                }
+            }
             _ => return bad("unknown message type"),
         };
         i.end()?;
@@ -366,6 +384,14 @@ mod tests {
         roundtrip(Msg::MapState {
             map: 1,
             error: Some("no".into()),
+        });
+        roundtrip(Msg::Mounted {
+            map: 2,
+            error: None,
+        });
+        roundtrip(Msg::Mounted {
+            map: 2,
+            error: Some("not empty".into()),
         });
         roundtrip(Msg::Mkdir {
             map: 0,

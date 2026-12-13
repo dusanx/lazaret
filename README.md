@@ -124,8 +124,8 @@ guest = "~/project"     # in the guest, ~ is /home/user
 start = true            # sync at every start; otherwise: lazaret start work --map project
 ```
 
-- At start, the host folder is copied into the guest. After that, changes on either side reach
-  the other within a second or two. When the machine stops, the guest sends its last changes
+- At start, the host folder is copied into the guest; `attach` and `shell` wait until the copy
+  is there. After that, changes on either side reach the other within a second or two. When the machine stops, the guest sends its last changes
   first. Guest folders made for a map are removed at the next start if still empty; folders
   that were already there stay.
 - Deletes sync too: a file deleted in the guest is deleted on the host. A synced folder is a

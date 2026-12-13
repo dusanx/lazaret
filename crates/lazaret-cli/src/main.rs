@@ -185,18 +185,54 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
             }
             let m = Machine::resolve(&machine)?;
             let socket = m.running_socket()?;
-            attach::run(&socket, Some(session), m.load()?.clipboard)
+            let config = m.load()?;
+            wait_for_copies(&m, &config)?;
+            attach::run(&socket, Some(session), config.clipboard)
         }
         Cmd::Shell { machine } => {
             let m = Machine::resolve(&machine)?;
             let socket = m.running_socket()?;
-            attach::run(&socket, None, m.load()?.clipboard)
+            let config = m.load()?;
+            wait_for_copies(&m, &config)?;
+            attach::run(&socket, None, config.clipboard)
         }
         Cmd::Stop { machine } => stop(&Machine::resolve(&machine)?).map(ok),
         Cmd::Status { machine } => machine::status(&Machine::resolve(&machine)?).map(ok),
         Cmd::Edit { machine } => edit(&Machine::resolve(&machine)?).map(ok),
         Cmd::List => machine::list().map(ok),
         Cmd::Reset { machine } => machine::reset(&Machine::resolve(&machine)?).map(ok),
+    }
+}
+
+/// Waits until the first copy of every synced folder is in place in the guest, so nothing
+/// runs there on an empty folder (or writes into it, which would stop the map).
+fn wait_for_copies(m: &Machine, config: &config::Config) -> Result<(), String> {
+    let rt = m.runtime_dir()?;
+    let mut told = false;
+    loop {
+        let copying: Vec<String> = sync::states(&rt)
+            .into_iter()
+            .filter(|(name, state)| {
+                // A copy whose 'lazaret start' is gone never finishes.
+                sync::copying(state)
+                    && config
+                        .maps
+                        .get(name)
+                        .is_some_and(|c| maps::syncing(&c.host))
+            })
+            .map(|(name, _)| name)
+            .collect();
+        if copying.is_empty() || !m.running() {
+            return Ok(());
+        }
+        if !told {
+            eprintln!(
+                "Waiting for the first copy of {} into the guest (Ctrl-C gives up)...",
+                copying.join(", ")
+            );
+            told = true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
