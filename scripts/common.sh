@@ -62,6 +62,11 @@ ensure_buildenv() {
 # Like in_buildenv, without creating it first (used by build-env.sh itself).
 chroot_buildenv() {
     mkdir -p "$OUT_DIR"
+    # Inside a Lazaret machine, apt reaches the network only through the proxy.
+    local proxy='' v
+    for v in http_proxy https_proxy no_proxy; do
+        [ -z "${!v:-}" ] || proxy+=" $(printf %q "$v=${!v}")"
+    done
     in_userns "
         mount --bind '$BUILDENV' '$BUILDENV'
         mount -t proc proc '$BUILDENV/proc'
@@ -70,7 +75,7 @@ chroot_buildenv() {
         mkdir -p '$BUILDENV/out'
         mount --bind '$OUT_DIR' '$BUILDENV/out'
         cp /etc/resolv.conf '$BUILDENV/etc/resolv.conf'
-        env -i HOME=/root LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+        env -i HOME=/root LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin$proxy \
             chroot '$BUILDENV' bash -euc $(printf %q "$1")
     "
 }
