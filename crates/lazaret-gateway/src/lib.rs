@@ -8,10 +8,15 @@
 //!
 //! Inside a Lazaret guest (a nested machine's gateway) there is no DNS and no network card:
 //! each connection goes to the guest's own proxy instead, so the outer gateway decides it.
+//!
+//! Requests for a plain path (`/name/...`) are credential endpoints (bind.rs); a bound
+//! host is reachable only through its endpoint.
 
 mod addr;
+mod bind;
 pub mod firewall;
 mod http;
+mod policy;
 mod sni;
 
 use std::fs;
@@ -26,9 +31,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub use bind::{Binding, Bindings};
 use firewall::{Firewall, Verdict};
 use http::{MAX_HEAD, Request};
 use lazaret_proto::{GATEWAY_PORT, GUEST_MARKER, GUEST_PROXY};
+pub use policy::Policy;
 use sni::Hello;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -37,7 +44,11 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONNECTIONS: usize = 128;
 
 /// Serves the gateway for the VM whose hybrid vsock socket is `vsock_socket`, forever.
-pub fn serve(vsock_socket: &Path, firewall: Arc<Firewall>) -> Result<(), String> {
+pub fn serve(
+    vsock_socket: &Path,
+    firewall: Arc<Firewall>,
+    bindings: Arc<Bindings>,
+) -> Result<(), String> {
     // Cloud Hypervisor sends guest connections to host port P to "<socket>_P".
     let path = PathBuf::from(format!("{}_{GATEWAY_PORT}", vsock_socket.display()));
     let _ = fs::remove_file(&path);
@@ -62,8 +73,9 @@ pub fn serve(vsock_socket: &Path, firewall: Arc<Firewall>) -> Result<(), String>
         }
         let done = Arc::clone(&active);
         let firewall = Arc::clone(&firewall);
+        let bindings = Arc::clone(&bindings);
         let spawned = thread::Builder::new().spawn(move || {
-            handle(conn, upstream, &firewall);
+            handle(conn, upstream, &firewall, &bindings);
             done.fetch_sub(1, Ordering::SeqCst);
         });
         if spawned.is_err() {
@@ -74,7 +86,7 @@ pub fn serve(vsock_socket: &Path, firewall: Arc<Firewall>) -> Result<(), String>
     Ok(())
 }
 
-fn handle(mut guest: UnixStream, upstream: Option<&str>, firewall: &Firewall) {
+fn handle(mut guest: UnixStream, upstream: Option<&str>, firewall: &Firewall, bindings: &Bindings) {
     let _ = guest.set_read_timeout(Some(HEAD_TIMEOUT));
     let (head, rest) = match read_head(&mut guest) {
         Ok(Some(parts)) => parts,
@@ -96,7 +108,27 @@ fn handle(mut guest: UnixStream, upstream: Option<&str>, firewall: &Firewall) {
     };
     let (host, port) = match &request {
         Request::Connect { host, port } | Request::Http { host, port, .. } => (host.clone(), *port),
+        Request::Endpoint {
+            method,
+            path,
+            headers,
+        } => {
+            match bind::handle(&mut guest, rest, method, path, headers, bindings, upstream) {
+                bind::Outcome::Done(line) => log(&line),
+                bind::Outcome::Refused((code, reason, why)) => {
+                    reply_error(&mut guest, code, reason, &why);
+                    log(&format!("refused {why}"));
+                }
+            }
+            return;
+        }
     };
+    if bindings.bound(&host) {
+        let why = "has a bound credential: only through its endpoint";
+        reply_error(&mut guest, 403, "Forbidden", &format!("{host} {why}"));
+        log(&format!("refused {host}:{port}: {why}"));
+        return;
+    }
     if let Verdict::Deny(why) = firewall.check(&host) {
         reply_error(&mut guest, 403, "Forbidden", &format!("{host}: {why}"));
         log(&format!("refused {host}:{port}: {why}"));
@@ -121,6 +153,7 @@ fn handle(mut guest: UnixStream, upstream: Option<&str>, firewall: &Firewall) {
             Some(host.as_str()),
         ),
         Request::Http { head, .. } => (server.write_all(head), head.len() as u64, None),
+        Request::Endpoint { .. } => return,
     };
     if sent.is_err() {
         return;

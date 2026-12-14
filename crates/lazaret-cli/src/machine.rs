@@ -262,6 +262,8 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
         ports: Vec::new(),
         nested: false,
         maps: Default::default(),
+        credentials: Default::default(),
+        credential_requests_per_minute: 0,
     };
     config.check()?;
     host::check_fits(&config)?;

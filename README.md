@@ -13,10 +13,10 @@ held and inspected before anything entered port. The VM is the quarantine, and w
 is inspected.
 
 > **Status: early, but in daily use.** The author runs Claude Code in it every day: terminals,
-> synced folders, ports, the network gateway and its firewall all work. Not done yet: keeping
-> credentials out of the VM (the agent's login token lives inside, and anything in the guest
-> can use it on the sites you allow). Expect the machine folder layout to change. Synced
-> folders also sync deletes, so keep your own backups of the folders you sync.
+> synced folders, ports, the network gateway and its firewall all work. New and not yet in
+> daily use: keeping the agent's token out of the VM ([Credentials](#credentials)). Expect the
+> machine folder layout to change. Synced folders also sync deletes, so keep your own backups
+> of the folders you sync.
 
 <p align="center">
   <img src="doc/dialog.png" alt="Lazaret asking whether a machine may reach deb.debian.org"
@@ -40,6 +40,8 @@ is inspected.
   connection. Each machine's `firewall.toml` decides which domains the guest may reach, and asks
   you about the rest. Tools that ignore the proxy have no way out, except ssh and other plain
   TCP through a proxy command (see [Network](#network)).
+- The agent's token kept out of the VM (new; Claude Code for now). The guest gets a
+  placeholder, and the gateway adds the real token on the way to the one service it is for.
 - Host folders synced into the guest, both ways. Guest changes to files that would run code on
   the host, like `.git/hooks`, are held until you review them.
 - Guest terminal output is filtered. Colours and cursor movement pass; notifications, links,
@@ -195,6 +197,28 @@ neither a terminal nor a window to ask in, domains with no rule are refused.
   `ssh -o ProxyCommand='nc -X connect -x 127.0.0.1:3128 %h %p' host`. Tools that can't use a
   proxy have no network at all; that is on purpose.
 
+## Credentials
+
+Normally an agent's login token lives inside the VM, where anything in the guest can read it
+and send it to any site the firewall allows. With a credential binding, the guest gets only a
+placeholder. Requests go to an endpoint on the gateway, which checks them, adds the real token
+and passes them on to the one service it belongs to. The token stays on your computer.
+
+```toml
+# ~/.config/lazaret/secrets.toml ('lazaret edit --secrets'): a command that prints the secret
+anthropic = "printenv LAZARET_ANTHROPIC_TOKEN"
+
+# machine.toml
+[credentials]
+claude-code = "anthropic"
+```
+
+Lazaret then sets up the guest for Claude Code by itself. It keeps the token from being copied
+out, not from being used while the machine runs: anything in the guest can send requests
+through the endpoint, so the gateway limits what they may ask for and logs each one.
+[doc/credentials.md](doc/credentials.md) has the setup step by step, what changes inside
+Claude Code, and what the gateway refuses.
+
 ## Synced folders
 
 A machine can keep host folders in sync with folders in the guest, both ways, file for file.
@@ -309,7 +333,7 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 | `crates/lazaret-sync` | Folder sync, the same engine on host and guest |
 | `crates/lazaret-gateway` | Host side of the guest's network (HTTP proxy) |
 | `scripts/` | Build tooling used by the `Makefile` |
-| `doc/` | The logo and a screenshot |
+| `doc/` | More documentation (credentials), the logo and a screenshot |
 
 ## License
 

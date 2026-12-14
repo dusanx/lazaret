@@ -4,7 +4,7 @@ use std::os::fd::OwnedFd;
 
 use lazaret_proto::{Frame, read_frame, write_frame};
 
-use crate::{maps, power, shell, vsock};
+use crate::{maps, power, setup, shell, vsock};
 
 /// Accepts control connections forever, one at a time.
 pub fn serve(listener: OwnedFd) {
@@ -25,6 +25,10 @@ pub fn serve(listener: OwnedFd) {
             }
             Ok(Some(Frame::ListSessions)) => {
                 let _ = write_frame(&mut conn, &Frame::Sessions(shell::tmux_sessions()));
+            }
+            Ok(Some(Frame::Setup(items))) => {
+                setup::apply(items);
+                let _ = write_frame(&mut conn, &Frame::SetupDone);
             }
             Ok(Some(other)) => println!("lazaret-init: control: unexpected {other:?}"),
             Ok(None) => {}

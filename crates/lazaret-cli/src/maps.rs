@@ -203,6 +203,7 @@ pub fn resolve(m: &Machine, config: &Config, names: &[String]) -> Result<Vec<Act
     for (what, dir) in [
         ("Lazaret's cache", paths::cache_dir()),
         ("Lazaret's data", paths::data_dir()),
+        ("Lazaret's settings", paths::config_dir()),
     ] {
         if let Ok(d) = dir {
             keep_out.push((what, d));

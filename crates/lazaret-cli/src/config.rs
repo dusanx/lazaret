@@ -164,6 +164,30 @@ fn old_keys(text: &str) -> Option<String> {
     ))
 }
 
+/// A recipe line outside [credentials], usually the example uncommented without its table.
+fn misplaced_credential(text: &str) -> Option<String> {
+    let table: toml::Table = text.parse().ok()?;
+    let (place, key, value) = std::iter::once((None, &table))
+        .chain(
+            table
+                .iter()
+                .filter(|(k, _)| *k != "credentials")
+                .filter_map(|(k, v)| Some((Some(k.as_str()), v.as_table()?))),
+        )
+        .find_map(|(place, t)| {
+            crate::secrets::RECIPES
+                .iter()
+                .find_map(|r| t.get(*r).map(|v| (place, *r, v)))
+        })?;
+    let place = match place {
+        None => "with the top settings".to_string(),
+        Some(t) => format!("in [{t}]"),
+    };
+    Some(format!(
+        "{key} = {value} is {place}; it belongs under [credentials] (a line of its own above it)"
+    ))
+}
+
 impl Size {
     /// Approximate, for reports: "1.5 GB", "312 MB".
     pub fn human(self) -> String {
@@ -194,6 +218,12 @@ pub struct Config {
     pub nested: bool,
     #[serde(default)]
     pub maps: BTreeMap<String, MapConfig>,
+    /// Tokens kept out of the guest: recipe = name of a secret in secrets.toml.
+    #[serde(default)]
+    pub credentials: BTreeMap<String, String>,
+    /// Most requests a minute through credential endpoints; 0 (the default): no limit.
+    #[serde(default)]
+    pub credential_requests_per_minute: usize,
 }
 
 fn yes() -> bool {
@@ -268,7 +298,7 @@ pub const MAX_PORTS: usize = 32;
 
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
-        if let Some(hint) = old_keys(text) {
+        if let Some(hint) = old_keys(text).or_else(|| misplaced_credential(text)) {
             return Err(hint);
         }
         let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -303,6 +333,19 @@ impl Config {
                 lazaret_sync::msg::MAX_MAPS
             ));
         }
+        for (recipe, secret) in &self.credentials {
+            if crate::secrets::recipe(recipe).is_none() {
+                return Err(format!(
+                    "credentials: no recipe called {recipe:?}; there is {}",
+                    crate::secrets::RECIPES.join(", ")
+                ));
+            }
+            if !crate::machine::valid_name(secret) {
+                return Err(format!(
+                    "credentials: {recipe} = {secret:?} must name a secret in secrets.toml"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -324,6 +367,12 @@ impl Config {
              # Lets this machine run VMs itself (/dev/kvm in the guest, for user too). It also\n\
              # gives the guest more of the host's KVM code to attack: only for machines that need it.\n\
              nested = {}\n\
+             \n\
+             # Keeps an agent's token out of this machine (see Credentials in Lazaret's README):\n\
+             # the guest gets a placeholder, the gateway adds the real token on the way out.\n\
+             # credential-requests-per-minute = 0  # 0: no limit\n\
+             [credentials]\n\
+             # claude-code = \"anthropic\"  # recipe = secret, from 'lazaret edit --secrets'\n\
              \n\
              [disks]\n\
              system-gb = {}  # changes over the base: installed packages, edits outside /home\n\
@@ -423,6 +472,22 @@ mod tests {
     }
 
     #[test]
+    fn credentials() {
+        let base = "cpus = 1\nmemory-gb = 1\n[disks]\nsystem-gb = 1\nhome-gb = 1\nswap-gb = 0\n";
+        let with = |line: &str| Config::parse(&format!("{base}[credentials]\n{line}\n"));
+        assert_eq!(
+            with("claude-code = \"anthropic\"").unwrap().credentials["claude-code"],
+            "anthropic"
+        );
+        assert!(with("nope = \"x\"").unwrap_err().contains("no recipe"));
+        assert!(
+            with("claude-code = \"a b\"")
+                .unwrap_err()
+                .contains("must name a secret")
+        );
+    }
+
+    #[test]
     fn written_config_parses_back() {
         let config = Config {
             cpus: 2,
@@ -445,8 +510,35 @@ mod tests {
             ],
             nested: true,
             maps: BTreeMap::new(),
+            credentials: BTreeMap::new(),
+            credential_requests_per_minute: 0,
         };
         let back = Config::parse(&config.to_toml()).unwrap();
+        assert!(back.credentials.is_empty());
+        // Uncommenting a credentials example line gives a working file.
+        let on = config
+            .to_toml()
+            .replace(
+                "# credential-requests-per-minute",
+                "credential-requests-per-minute",
+            )
+            .replace("# claude-code =", "claude-code =");
+        let on = Config::parse(&on).unwrap();
+        assert_eq!(on.credentials["claude-code"], "anthropic");
+        assert_eq!(on.disks.swap, Size(2 << 30));
+        // The example uncommented without its table, as older files had it.
+        let off = config
+            .to_toml()
+            .replace("[credentials]\n", "# [credentials]\n")
+            .replace("# claude-code =", "claude-code =");
+        let e = Config::parse(&off).unwrap_err();
+        assert!(
+            e.contains("is with the top settings; it belongs under [credentials]"),
+            "{e}"
+        );
+        let base = "cpus = 1\nmemory-gb = 1\n[disks]\nsystem-gb = 1\nhome-gb = 1\nswap-gb = 0\n";
+        let e = Config::parse(&format!("{base}claude-code = \"a\"\n")).unwrap_err();
+        assert!(e.contains("is in [disks]"), "{e}");
         assert!(back.nested);
         assert_eq!(back.ports, config.ports);
         assert_eq!((back.cpus, back.memory), (2, Size(2 << 30)));

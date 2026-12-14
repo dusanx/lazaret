@@ -37,6 +37,13 @@ pub fn data_dir() -> Result<PathBuf, String> {
         .join("lazaret"))
 }
 
+/// Settings that belong to the host user, such as the secrets file.
+pub fn config_dir() -> Result<PathBuf, String> {
+    Ok(xdg("XDG_CONFIG_HOME")
+        .unwrap_or(home()?.join(".config"))
+        .join("lazaret"))
+}
+
 /// A private directory for sockets of running machines: short paths, removed at reboot.
 pub fn runtime_dir() -> Result<PathBuf, String> {
     let dir = match xdg("XDG_RUNTIME_DIR") {

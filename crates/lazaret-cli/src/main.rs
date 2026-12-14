@@ -21,6 +21,7 @@ mod hybrid_vsock;
 mod machine;
 mod maps;
 mod paths;
+mod secrets;
 mod start;
 mod sync;
 mod text;
@@ -145,11 +146,14 @@ enum Cmd {
     },
     /// Open machine.toml in $VISUAL or $EDITOR, then check it
     Edit {
-        #[arg(help = MACHINE_HELP)]
-        machine: String,
+        #[arg(help = MACHINE_HELP, required_unless_present = "secrets")]
+        machine: Option<String>,
         /// Open firewall.toml instead: which domains the guest may reach
         #[arg(long)]
         firewall: bool,
+        /// Open ~/.config/lazaret/secrets.toml instead: commands that print secrets
+        #[arg(long, conflicts_with_all = ["machine", "firewall"])]
+        secrets: bool,
     },
     /// List machines
     List,
@@ -241,7 +245,14 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
         }
         Cmd::Stop { machine } => stop(&Machine::resolve(&machine)?).map(ok),
         Cmd::Status { machine } => machine::status(&Machine::resolve(&machine)?).map(ok),
-        Cmd::Edit { machine, firewall } => edit(&Machine::resolve(&machine)?, firewall).map(ok),
+        Cmd::Edit {
+            machine,
+            firewall,
+            secrets,
+        } => match machine {
+            Some(machine) if !secrets => edit(&Machine::resolve(&machine)?, firewall).map(ok),
+            _ => edit_secrets().map(ok),
+        },
         Cmd::List => machine::list().map(ok),
         Cmd::Reset { machine } => machine::reset(&Machine::resolve(&machine)?).map(ok),
     }
@@ -304,14 +315,7 @@ fn stop(m: &Machine) -> Result<(), String> {
 }
 
 /// Opens machine.toml in the user's editor, then runs the checks start would.
-fn edit(m: &Machine, firewall: bool) -> Result<(), String> {
-    m.require()?;
-    let path = if firewall {
-        m.ensure_firewall()?;
-        m.firewall_path()
-    } else {
-        m.config_path()
-    };
+fn open_editor(path: &std::path::Path) -> Result<(), String> {
     let editor = ["VISUAL", "EDITOR"]
         .iter()
         .filter_map(|v| std::env::var(v).ok())
@@ -320,7 +324,7 @@ fn edit(m: &Machine, firewall: bool) -> Result<(), String> {
     // Through sh, like git: EDITOR may carry arguments ("emacsclient -t").
     let status = std::process::Command::new("/bin/sh")
         .args(["-c", &format!("{editor} \"$1\""), "sh"])
-        .arg(&path)
+        .arg(path)
         .status()
         .map_err(|e| format!("sh: {e}"))?;
     if !status.success() {
@@ -328,6 +332,29 @@ fn edit(m: &Machine, firewall: bool) -> Result<(), String> {
             "the editor ({editor}) failed; set VISUAL or EDITOR to the one you use"
         ));
     }
+    Ok(())
+}
+
+fn edit_secrets() -> Result<(), String> {
+    let path = secrets::ensure()?;
+    open_editor(&path)?;
+    let shown = paths::tilde(&path);
+    secrets::check_private(&path)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{shown}: {e}"))?;
+    secrets::parse(&text).map_err(|e| format!("{shown}: {e}"))?;
+    out!("secrets.toml is fine; its commands run when a machine that uses them starts.");
+    Ok(())
+}
+
+fn edit(m: &Machine, firewall: bool) -> Result<(), String> {
+    m.require()?;
+    let path = if firewall {
+        m.ensure_firewall()?;
+        m.firewall_path()
+    } else {
+        m.config_path()
+    };
+    open_editor(&path)?;
     if firewall {
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
         lazaret_gateway::firewall::parse(&text)
@@ -460,5 +487,8 @@ mod tests {
         assert!(parse(&["edit", "w"]).is_ok());
         assert!(parse(&["edit", "w", "--firewall"]).is_ok());
         assert!(parse(&["edit"]).is_err());
+        assert!(parse(&["edit", "--secrets"]).is_ok());
+        assert!(parse(&["edit", "w", "--secrets"]).is_err());
+        assert!(parse(&["edit", "--firewall", "--secrets"]).is_err());
     }
 }

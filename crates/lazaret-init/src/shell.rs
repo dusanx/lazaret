@@ -76,6 +76,7 @@ fn as_user(program: &str) -> Command {
         .env("LANG", locale())
         .env("PATH", PATH)
         .envs(proxy_env())
+        .envs(crate::setup::env().iter().map(|(n, v)| (n, v)))
         .current_dir(user::HOME);
     // Not Command::uid: it drops all supplementary groups (docker, kvm, ...).
     let groups = user_groups();

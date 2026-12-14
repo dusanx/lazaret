@@ -57,7 +57,9 @@ pub fn dialog() -> Option<Dialog> {
     let gtk = || {
         let python = find("python3")?;
         let probe = "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk";
-        let works = Command::new(&python)
+        let mut probe_cmd = Command::new(&python);
+        crate::secrets::scrub(&mut probe_cmd);
+        let works = probe_cmd
             .args(["-I", "-c", probe])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -125,6 +127,7 @@ impl Open {
                 cmd
             }
         };
+        crate::secrets::scrub(&mut cmd);
         let gtk = matches!(dialog, Dialog::Gtk(_));
         let mut child = cmd
             .stdin(if gtk { Stdio::piped() } else { Stdio::null() })

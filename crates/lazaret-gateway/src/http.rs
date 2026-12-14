@@ -16,6 +16,12 @@ pub enum Request {
         port: u16,
         head: Vec<u8>,
     },
+    /// A request to the gateway itself (`/name/...`): a credential endpoint.
+    Endpoint {
+        method: String,
+        path: String,
+        headers: Vec<(String, String)>,
+    },
 }
 
 /// Parses a request head (everything before the empty line, without it).
@@ -48,6 +54,19 @@ pub fn parse(head: &[u8]) -> Result<Request, String> {
         headers.push((name, value.trim()));
     }
 
+    if target.starts_with('/') {
+        if target.bytes().any(|c| c <= b' ' || c == 0x7f) {
+            return Err("malformed path".into());
+        }
+        return Ok(Request::Endpoint {
+            method: method.into(),
+            path: target.into(),
+            headers: headers
+                .into_iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect(),
+        });
+    }
     if method == "CONNECT" {
         let (host, port) = host_port(target, None)?;
         return Ok(Request::Connect { host, port });
@@ -226,8 +245,24 @@ mod tests {
             Ok(("example.com".into(), 8080, "GET /?q=1 HTTP/1.1".into()))
         );
         assert!(head("https://example.com/").is_err());
-        assert!(head("/relative").is_err());
         assert!(head("http://user:pw@example.com/").is_err());
+    }
+
+    #[test]
+    fn endpoint_requests() {
+        let r =
+            parse(b"POST /claude-code/v1/messages?beta=true HTTP/1.1\r\nAuthorization: Bearer x")
+                .unwrap();
+        assert_eq!(
+            r,
+            Request::Endpoint {
+                method: "POST".into(),
+                path: "/claude-code/v1/messages?beta=true".into(),
+                headers: vec![("Authorization".into(), "Bearer x".into())],
+            }
+        );
+        assert!(parse(b"GET /a\x01 HTTP/1.1").is_err());
+        assert!(parse(b"GET /a\x7f HTTP/1.1").is_err());
     }
 
     #[test]

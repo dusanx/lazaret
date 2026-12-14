@@ -9,6 +9,7 @@ mod maps;
 mod mounts;
 mod net;
 mod power;
+mod setup;
 mod shell;
 mod terminal;
 mod user;

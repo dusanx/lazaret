@@ -36,6 +36,13 @@ const TYPE_SHUTDOWN: u8 = 4;
 const TYPE_OPEN: u8 = 5;
 const TYPE_LIST_SESSIONS: u8 = 6;
 const TYPE_SESSIONS: u8 = 7;
+const TYPE_SETUP: u8 = 8;
+const TYPE_SETUP_DONE: u8 = 9;
+
+/// Most items in one Setup, longest environment value and file content.
+pub const MAX_SETUP_ITEMS: usize = 32;
+const MAX_ENV_VALUE: usize = 4096;
+const MAX_SETUP_FILE: usize = 16 * 1024;
 
 /// Longest tmux session name accepted.
 pub const MAX_SESSION_NAME: usize = 32;
@@ -72,6 +79,115 @@ pub enum Frame {
     ListSessions,
     /// Guest to host, reply to ListSessions: session names, each valid.
     Sessions(Vec<String>),
+    /// Host to guest, control port, once per boot: what credential binding needs inside.
+    Setup(Vec<SetupItem>),
+    /// Guest to host, reply to Setup.
+    SetupDone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupItem {
+    /// Added to every session's environment.
+    Env { name: String, value: String },
+    /// /etc/DIR/FILE, on a tmpfs mounted over /etc/DIR for this boot only.
+    EtcFile {
+        dir: String,
+        file: String,
+        content: Vec<u8>,
+    },
+    /// ~/FILE in the user's home, written only if missing.
+    HomeFile { file: String, content: Vec<u8> },
+}
+
+/// An environment variable name: a letter or '_', then letters, digits and '_'.
+fn valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// One path segment: 1 to 64 of `A-Z a-z 0-9 . _ -`, not "." or "..", not starting with '-'.
+fn valid_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s != "."
+        && s != ".."
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
+impl SetupItem {
+    fn valid(&self) -> bool {
+        match self {
+            SetupItem::Env { name, value } => {
+                valid_env_name(name) && value.len() <= MAX_ENV_VALUE && !value.contains('\0')
+            }
+            SetupItem::EtcFile { dir, file, content } => {
+                valid_segment(dir)
+                    && !dir.starts_with('.')
+                    && valid_segment(file)
+                    && content.len() <= MAX_SETUP_FILE
+            }
+            SetupItem::HomeFile { file, content } => {
+                valid_segment(file) && content.len() <= MAX_SETUP_FILE
+            }
+        }
+    }
+}
+
+fn put(p: &mut Vec<u8>, field: &[u8]) {
+    p.extend_from_slice(&(field.len() as u32).to_be_bytes());
+    p.extend_from_slice(field);
+}
+
+/// Reads length-prefixed fields from a payload.
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    fn byte(&mut self) -> Option<u8> {
+        let (&b, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(b)
+    }
+    fn bytes(&mut self) -> Option<&'a [u8]> {
+        let len = u32::from_be_bytes(self.0.get(..4)?.try_into().ok()?) as usize;
+        let field = self.0.get(4..4 + len)?;
+        self.0 = &self.0[4 + len..];
+        Some(field)
+    }
+    fn text(&mut self) -> Option<String> {
+        String::from_utf8(self.bytes()?.to_vec()).ok()
+    }
+}
+
+fn decode_setup(payload: &[u8]) -> Option<Vec<SetupItem>> {
+    let mut f = Fields(payload);
+    let mut items = Vec::new();
+    while !f.0.is_empty() {
+        let item = match f.byte()? {
+            1 => SetupItem::Env {
+                name: f.text()?,
+                value: f.text()?,
+            },
+            2 => SetupItem::EtcFile {
+                dir: f.text()?,
+                file: f.text()?,
+                content: f.bytes()?.to_vec(),
+            },
+            3 => SetupItem::HomeFile {
+                file: f.text()?,
+                content: f.bytes()?.to_vec(),
+            },
+            _ => return None,
+        };
+        if !item.valid() || items.len() == MAX_SETUP_ITEMS {
+            return None;
+        }
+        items.push(item);
+    }
+    Some(items)
 }
 
 #[derive(Debug)]
@@ -87,6 +203,7 @@ pub enum Error {
     },
     BadSessionName,
     TooManySessions(usize),
+    BadSetup,
 }
 
 impl fmt::Display for Error {
@@ -104,6 +221,7 @@ impl fmt::Display for Error {
                 "session name must be 1 to {MAX_SESSION_NAME} of A-Z a-z 0-9 _ -"
             ),
             Error::TooManySessions(n) => write!(f, "{n} sessions; at most {MAX_SESSIONS}"),
+            Error::BadSetup => write!(f, "malformed setup"),
         }
     }
 }
@@ -149,6 +267,34 @@ impl Frame {
                 }
                 (TYPE_OPEN, p.into())
             }
+            Frame::Setup(items) => {
+                if items.len() > MAX_SETUP_ITEMS || !items.iter().all(SetupItem::valid) {
+                    return Err(Error::BadSetup);
+                }
+                let mut p = Vec::new();
+                for item in items {
+                    match item {
+                        SetupItem::Env { name, value } => {
+                            p.push(1);
+                            put(&mut p, name.as_bytes());
+                            put(&mut p, value.as_bytes());
+                        }
+                        SetupItem::EtcFile { dir, file, content } => {
+                            p.push(2);
+                            put(&mut p, dir.as_bytes());
+                            put(&mut p, file.as_bytes());
+                            put(&mut p, content);
+                        }
+                        SetupItem::HomeFile { file, content } => {
+                            p.push(3);
+                            put(&mut p, file.as_bytes());
+                            put(&mut p, content);
+                        }
+                    }
+                }
+                (TYPE_SETUP, p.into())
+            }
+            Frame::SetupDone => (TYPE_SETUP_DONE, Cow::Borrowed(&[])),
         };
         frame_bytes(frame_type, &payload)
     }
@@ -208,6 +354,11 @@ impl Frame {
                     tmux,
                 })
             }
+            TYPE_SETUP => decode_setup(&payload)
+                .map(Frame::Setup)
+                .ok_or(Error::BadSetup),
+            TYPE_SETUP_DONE if payload.is_empty() => Ok(Frame::SetupDone),
+            TYPE_SETUP_DONE => Err(bad_length()),
             other => Err(Error::UnknownType(other)),
         }
     }
@@ -291,6 +442,48 @@ mod tests {
     }
 
     #[test]
+    fn bad_setups() {
+        let env = |name: &str, value: &str| SetupItem::Env {
+            name: name.into(),
+            value: value.into(),
+        };
+        let etc = |dir: &str, file: &str| SetupItem::EtcFile {
+            dir: dir.into(),
+            file: file.into(),
+            content: Vec::new(),
+        };
+        for bad in [
+            env("A=B", "x"),
+            env("1A", "x"),
+            env("", "x"),
+            env("A", "x\0y"),
+            etc("..", "x"),
+            etc(".hidden", "x"),
+            etc("a/b", "x"),
+            etc("a", ".."),
+            etc("a", "-x"),
+            SetupItem::HomeFile {
+                file: "a/b".into(),
+                content: Vec::new(),
+            },
+            SetupItem::HomeFile {
+                file: "x".into(),
+                content: vec![0; MAX_SETUP_FILE + 1],
+            },
+        ] {
+            assert!(Frame::Setup(vec![bad.clone()]).encode().is_err(), "{bad:?}");
+        }
+        // Decoding checks the same, so a hand-made frame can't get past.
+        let mut p = vec![1];
+        put(&mut p, b"A=B");
+        put(&mut p, b"x");
+        let bytes = frame_bytes(TYPE_SETUP, &p).unwrap();
+        assert!(read_frame(&mut Cursor::new(bytes)).is_err());
+        let bytes = frame_bytes(TYPE_SETUP, &[1, 0, 0, 0, 9, b'A']).unwrap();
+        assert!(read_frame(&mut Cursor::new(bytes)).is_err());
+    }
+
+    #[test]
     fn roundtrips() {
         roundtrip(Frame::Data(b"hello\x1b[0m".to_vec()));
         roundtrip(Frame::Data(Vec::new()));
@@ -319,6 +512,23 @@ mod tests {
         });
         roundtrip(Frame::ListSessions);
         roundtrip(Frame::Sessions(Vec::new()));
+        roundtrip(Frame::SetupDone);
+        roundtrip(Frame::Setup(Vec::new()));
+        roundtrip(Frame::Setup(vec![
+            SetupItem::Env {
+                name: "ANTHROPIC_BASE_URL".into(),
+                value: "http://127.0.0.1:3128/claude-code".into(),
+            },
+            SetupItem::EtcFile {
+                dir: "claude-code".into(),
+                file: "managed-settings.json".into(),
+                content: b"{}\n".to_vec(),
+            },
+            SetupItem::HomeFile {
+                file: ".claude.json".into(),
+                content: b"{}".to_vec(),
+            },
+        ]));
         roundtrip(Frame::Sessions(vec!["main".into(), "work-2".into()]));
     }
 

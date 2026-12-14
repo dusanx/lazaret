@@ -6,7 +6,8 @@ use std::os::fd::{AsFd, OwnedFd};
 
 use rustix::net::addr::{SocketAddrArg, SocketAddrLen, SocketAddrOpaque};
 use rustix::net::{
-    AddressFamily, SocketFlags, SocketType, accept_with, bind, connect, listen, socket_with,
+    AddressFamily, SocketAddrAny, SocketFlags, SocketType, acceptfrom_with, bind, connect, listen,
+    socket_with,
 };
 
 use crate::{Context, Res};
@@ -92,8 +93,28 @@ pub fn connect_host(port: u32) -> Res<File> {
     Ok(File::from(fd))
 }
 
-/// Waits for the next connection.
+/// Waits for the next connection from the host; others (a guest program through vsock
+/// loopback) are closed at once.
 pub fn accept(listener: impl AsFd) -> Res<File> {
-    let fd = accept_with(listener, SocketFlags::CLOEXEC).ctx("vsock accept")?;
-    Ok(File::from(fd))
+    loop {
+        let (fd, peer) = acceptfrom_with(&listener, SocketFlags::CLOEXEC).ctx("vsock accept")?;
+        match peer.as_ref().and_then(peer_cid) {
+            Some(CID_HOST) => return Ok(File::from(fd)),
+            cid => println!("lazaret-init: refused a vsock connection from {cid:?}, not the host"),
+        }
+    }
+}
+
+/// The CID in a `sockaddr_vm`.
+fn peer_cid(addr: &SocketAddrAny) -> Option<u32> {
+    if addr.address_family() != AddressFamily::VSOCK
+        || (addr.addr_len() as usize) < size_of::<SockaddrVm>()
+    {
+        return None;
+    }
+    // SAFETY: the address is a sockaddr_vm of at least that size, checked above; the
+    // storage it points into is aligned for any socket address.
+    #[allow(unsafe_code)]
+    let vm = unsafe { &*addr.as_ptr().cast::<SockaddrVm>() };
+    Some(vm.cid)
 }

@@ -116,6 +116,18 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
             paths::tilde(&m.firewall_path())
         ));
     }
+    let nested = std::path::Path::new(lazaret_proto::GUEST_MARKER).exists();
+    let bindings = Arc::new(crate::secrets::bindings(
+        &config.credentials,
+        nested,
+        config.credential_requests_per_minute,
+    )?);
+    for (recipe, secret) in &config.credentials {
+        say(&format!(
+            "Credential {secret} for {recipe}: the guest gets {}, the gateway adds the real one",
+            crate::secrets::placeholder(secret)
+        ));
+    }
     let rt = m.runtime_dir()?;
     let socket = m.socket()?;
     let disks = [
@@ -184,8 +196,9 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
         {
             let socket = socket.clone();
             let firewall = Arc::clone(&firewall);
+            let bindings = Arc::clone(&bindings);
             thread::spawn(move || {
-                if let Err(e) = lazaret_gateway::serve(&socket, firewall) {
+                if let Err(e) = lazaret_gateway::serve(&socket, firewall, bindings) {
                     say(&format!("gateway: {e}"));
                 }
             });
@@ -198,6 +211,7 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
         let stop_requests = stop_signals()?;
 
         let mut cmd = Command::new(&runtime.hypervisor);
+        crate::secrets::scrub(&mut cmd);
         cmd.arg("--kernel")
             .arg(&runtime.kernel)
             .arg("--initramfs")
@@ -244,6 +258,15 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
         let ready = wait_ready(&mut child, &m.serial_log(), &stop_requests);
         let result = match ready {
             Ready::Yes => {
+                let setup = crate::secrets::guest_setup(&config.credentials);
+                if !setup.is_empty()
+                    && let Err(e) = crate::control::setup(&socket, setup)
+                {
+                    say(&format!(
+                        "\x1b[33mcredentials: the guest's setup failed ({e}); tools there \
+                         won't find the endpoint\x1b[0m"
+                    ));
+                }
                 let ports = crate::forward::start(&socket, &config.ports);
                 banner(m, &active, &ports, terminal, asking);
                 let done = Arc::new(AtomicBool::new(false));
@@ -302,6 +325,9 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
             }
         };
         firewall.end_run();
+        if let Some(line) = bindings.summary() {
+            say(&line);
+        }
         result
     })();
     maps::forget_adhoc(m, &adhoc);
