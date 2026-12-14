@@ -23,8 +23,7 @@ is inspected.
        width="620">
 </p>
 
-<p align="center"><em>Domains a machine wants to reach that its firewall.toml doesn't list are
-asked about, and the answer is added to the file.</em></p>
+<p align="center"><em>Programs inside the VM reach only what you allow.</em></p>
 
 ## What works today
 
