@@ -15,8 +15,8 @@ is inspected.
 > **Status: early, but in daily use.** The author runs Claude Code in it every day: terminals,
 > synced folders, ports, the network gateway and its firewall all work. Not done yet: keeping
 > credentials out of the VM (the agent's login token lives inside, and anything in the guest
-> can use it on the sites you allow). Expect changes to the machine folder layout; synced
-> folders sync deletes, so keep your own backups.
+> can use it on the sites you allow). Expect the machine folder layout to change. Synced
+> folders also sync deletes, so keep your own backups of the folders you sync.
 
 ## What works today
 
@@ -31,8 +31,8 @@ is inspected.
   pip, npm, cargo, git over https) work. The gateway resolves names itself, refuses loopback,
   private and link-local addresses (your LAN, your host, cloud metadata), and logs every
   connection. Each machine's `firewall.toml` decides which names the guest may reach, and asks
-  you about the rest (see [Network](#network)). Tools that ignore the proxy have no way out;
-  see [Network](#network) for ssh and other plain TCP.
+  you about the rest. Tools that ignore the proxy have no way out, except ssh and other plain
+  TCP through a proxy command (see [Network](#network)).
 - Host folders synced into the guest, both ways. Guest changes to files that would run code on
   the host, like `.git/hooks`, are held until you review them.
 - Guest terminal output is filtered. Colours and cursor movement pass; notifications, links,
@@ -40,18 +40,19 @@ is inspected.
   `LAZARET_FILTER_LOG=<file>` records what was dropped.
 - Guest servers reachable from the host: `ports = ["8765", "9000:80"]` in `machine.toml`
   makes guest port 8765 `localhost:8765` on the host, and guest port 80 `localhost:9000`.
-  Host side on 127.0.0.1 only, so other computers can't connect, but any program on your
-  computer can. The guest can't use this to reach the host.
+  The host side listens on 127.0.0.1 only: other computers can't connect, but any program on
+  your computer can. The guest can't use this to reach the host.
 - VMs inside a machine: `nested = true` in `machine.toml` gives the guest `/dev/kvm` (for
   `user` too, through the `kvm` group). Off by default: it gives the guest more of the host's
   KVM code to attack. The host needs nested KVM on (`/sys/module/kvm_intel/parameters/nested`).
-  A machine inside gets network through this machine's gateway, so the host's gateway decides.
+  Machines inside it reach the network through its gateway, so the host's firewall still decides.
 - Locales: `C.UTF-8` by default, `en_US.UTF-8` is ready too. `sudo update-locale LANG=...`
   sets the default for new sessions, `sudo dpkg-reconfigure locales` adds others.
 - Copying in tmux reaches the host clipboard (OSC 52), as it does over ssh. The guest can set
   the clipboard but never read it, and only plain text passes (no escape or control
-  characters). Set `clipboard = false` in `machine.toml` if you don't trust a guest with it:
-  it could replace what you copied on the host with something you then paste.
+  characters). A guest could still replace what you copied with something else, which you
+  would then paste. If you don't trust a guest with that, set `clipboard = false` in
+  `machine.toml`.
 - Reproducible builds: the same inputs give byte-identical base and init images.
 
 ## Design
@@ -100,15 +101,15 @@ lazaret stop work      # power off
 
 ## Machines
 
-A machine is a folder with its settings (`machine.toml`) and disks. Give it a name, and it
-lives in `~/.local/share/lazaret/machines/<name>/`, or a path (`./vm`, `/data/vm`) to put it
-anywhere.
+A machine is a folder with its settings (`machine.toml`) and disks. Give `init` a name and the
+machine lives in `~/.local/share/lazaret/machines/<name>/`; give it a path (`./vm`, `/data/vm`)
+to put it anywhere else.
 
 ```
 lazaret init work --cpus 4 --memory 8G   # defaults: half the host's CPUs (up to 4), 2G memory
 lazaret edit work                        # open machine.toml in $EDITOR, then check it
 lazaret edit work --firewall             # the same for firewall.toml (see Network)
-lazaret status work                      # settings, disk use, base, tmux sessions
+lazaret status work                      # running or not, settings, firewall, disks
 lazaret list                             # all machines
 lazaret attach work [session]            # another tmux session than 'main'
 lazaret reset work                       # throw away installed packages; /home is kept
@@ -117,8 +118,8 @@ lazaret reset work                       # throw away installed packages; /home 
 ## Network
 
 Each machine has a `firewall.toml` next to its `machine.toml`. It lists which names the guest
-may reach; changes apply to new connections at once, also while the machine runs. A broken
-edit keeps the rules in force and says so in the `lazaret start` terminal.
+may reach. Changes apply to new connections at once, even while the machine runs. If an edit
+breaks the file, the last good rules stay in force and the `lazaret start` terminal says so.
 
 ```toml
 default = "ask"        # names with no rule: "ask", "allow" or "deny"
@@ -131,8 +132,9 @@ hours = 12             # how long an "a" or "d" answer lasts
 "example.org" = "allow until 2026-12-31 18:00 UTC"  # ignored after that time
 ```
 
-For a name with no rule, the `lazaret start` terminal asks, rings the bell, and shows the count in
-its window title. The connection waits up to 15 seconds for one key:
+For a name with no rule, the `lazaret start` terminal asks, rings the bell, and shows the
+number of waiting questions in its window title. The connection waits up to 15 seconds for one
+key:
 
 ```
 gateway: work wants to reach deb.debian.org (15s, then denied)
@@ -140,17 +142,17 @@ gateway: work wants to reach deb.debian.org (15s, then denied)
 ```
 
 `a`, `A`, `d` and `D` add a line to `firewall.toml`; `r` and `R` last until the machine stops.
-With no answer the connection is refused and a 5-minute deny is added, marked `# no answer`;
-change that line to settle the name.
+With no answer, the connection is refused and a 5-minute deny is added, marked `# no answer`.
+Edit that line to decide the name for good.
 
-On a desktop the same question also opens as a small window; answering in either place closes
-it. The window is GTK 4 through Python (`python3-gi` and GTK 4's introspection data), with
-`zenity` as the fallback. Its buttons and keys wait a second before they count, and Enter or
-Space never answer, so typing elsewhere can't answer by accident. `LAZARET_DIALOG=gtk` or
-`zenity` picks one, `0` turns the window off. For window rules, the GTK window's app id is
-`org.lazaret.Question`. Questions appear only in the start terminal and the dialog, never in
-`attach` or `shell`, where the guest could print a fake one. Without a terminal to ask in (output
-redirected), names with no rule are refused.
+On a desktop the question also opens in a small window, and answering in either place closes
+it. The window needs GTK 4 for Python (`python3-gi` and GTK 4's introspection data); without
+it, Lazaret uses `zenity`. Buttons and keys count only after a second, and Enter or Space never
+answer, so typing elsewhere can't answer by accident. `LAZARET_DIALOG=gtk` or `zenity` picks
+one, `0` turns the window off. For window rules, the window's app id is `org.lazaret.Question`.
+
+Questions never appear in `attach` or `shell`, where the guest could print a fake one. With
+neither a terminal nor a window to ask in, names with no rule are refused.
 
 - New machines start with `default = "ask"` and commented-out rules for common package sources
   and GitHub. A machine without the file gets the same at its next start.
@@ -224,8 +226,8 @@ On the host:
   Copy it while the machine is stopped, with a tool that keeps sparse files
   (`cp -a --sparse=always`, `rsync -aS`, `tar -S`), or the 32G disks become 32G files.
 - **Build files** (downloads, images, the hypervisor, kernel and init) live in
-  `~/.cache/lazaret`; set `LAZARET_CACHE` to move them. `make distclean` removes them and
-  machines are not affected, but they need `make build` again before they start. The build
+  `~/.cache/lazaret`; set `LAZARET_CACHE` to move them. `make distclean` removes them.
+  Machines stay, but need `make build` again before they can start. The build
   environment is removed after each build; set `LAZARET_KEEP_BUILDENV=1` to keep it while you
   work on the code.
 - **Running machines** keep their sockets and folder locks in `$XDG_RUNTIME_DIR/lazaret`.
