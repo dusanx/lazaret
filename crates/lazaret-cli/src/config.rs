@@ -1,10 +1,11 @@
-//! A machine's settings (machine.toml) and sizes like "2G".
+//! A machine's settings (machine.toml) and sizes in GB.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
 use serde::Deserialize;
+use serde::de::{self, Deserializer, Visitor};
 
 const KIB: u64 = 1024;
 const UNITS: [(char, u64); 4] = [
@@ -44,6 +45,16 @@ impl FromStr for PortMap {
     }
 }
 
+impl fmt::Display for PortMap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.host == self.guest {
+            write!(f, "{}", self.host)
+        } else {
+            write!(f, "{}:{}", self.host, self.guest)
+        }
+    }
+}
+
 impl TryFrom<String> for PortMap {
     type Error = String;
 
@@ -52,50 +63,105 @@ impl TryFrom<String> for PortMap {
     }
 }
 
-/// A size in bytes, written with a unit: 512M, 2G, 1T (powers of 1024). 0 means none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(try_from = "String")]
+/// A size in bytes, written as a number of GB (1024^3 bytes): 2, 1.5, 0.25. 0 means none.
+/// Kept in whole MB, as the hypervisor counts memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Size(pub u64);
+
+const MB: u64 = KIB * KIB;
+const GB: u64 = KIB * MB;
+/// Far above any real machine, and keeps the arithmetic in range.
+const MAX_GB: f64 = 1_048_576.0;
+
+impl Size {
+    pub fn from_gb(gb: f64) -> Result<Size, String> {
+        if !gb.is_finite() || !(0.0..=MAX_GB).contains(&gb) {
+            return Err(format!(
+                "{gb} is not a size; write a number of GB, like 2 or 1.5"
+            ));
+        }
+        Ok(Size((gb * KIB as f64).round() as u64 * MB))
+    }
+
+    /// The number of GB, as written in machine.toml: "2", "1.5", "0.25".
+    pub fn gb(self) -> String {
+        let text = format!("{:.3}", self.0 as f64 / GB as f64);
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
 
 impl FromStr for Size {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Size, String> {
-        let bad = || format!("{s:?} is not a size; use a number and K, M, G or T, like 2G");
-        if s == "0" {
-            return Ok(Size(0));
-        }
-        let unit = s.chars().last().ok_or_else(bad)?.to_ascii_uppercase();
-        let (_, factor) = UNITS.iter().find(|(u, _)| *u == unit).ok_or_else(bad)?;
-        let digits = &s[..s.len() - 1];
-        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        let bad = || format!("{s:?} is not a size; write a number of GB, like 2 or 1.5");
+        let digits = s.bytes().filter(u8::is_ascii_digit).count();
+        let dots = s.bytes().filter(|&b| b == b'.').count();
+        if digits == 0 || digits + dots != s.len() || dots > 1 {
             return Err(bad());
         }
-        let n: u64 = digits.parse().map_err(|_| bad())?;
-        n.checked_mul(*factor).map(Size).ok_or_else(bad)
+        Size::from_gb(s.parse().map_err(|_| bad())?)
     }
 }
 
-impl TryFrom<String> for Size {
-    type Error = String;
-
-    fn try_from(s: String) -> Result<Size, String> {
-        s.parse()
+impl<'de> Deserialize<'de> for Size {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Size, D::Error> {
+        struct Gb;
+        impl Visitor<'_> for Gb {
+            type Value = Size;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a number of GB, like 2 or 1.5 (no quotes)")
+            }
+            fn visit_i64<E: de::Error>(self, n: i64) -> Result<Size, E> {
+                Size::from_gb(n as f64).map_err(E::custom)
+            }
+            fn visit_u64<E: de::Error>(self, n: u64) -> Result<Size, E> {
+                Size::from_gb(n as f64).map_err(E::custom)
+            }
+            fn visit_f64<E: de::Error>(self, n: f64) -> Result<Size, E> {
+                Size::from_gb(n).map_err(E::custom)
+            }
+        }
+        d.deserialize_any(Gb)
     }
 }
 
 impl fmt::Display for Size {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0 == 0 {
-            return write!(f, "0");
-        }
-        for (unit, factor) in UNITS {
-            if self.0.is_multiple_of(factor) {
-                return write!(f, "{}{unit}", self.0 / factor);
-            }
-        }
-        write!(f, "{}B", self.0)
+        write!(f, "{} GB", self.gb())
     }
+}
+
+/// An old size like "2G" or "512M" in bytes, for the message about the new keys.
+fn old_size(s: &str) -> Option<u64> {
+    if s == "0" {
+        return Some(0);
+    }
+    let unit = s.chars().last()?.to_ascii_uppercase();
+    let (_, factor) = UNITS.iter().find(|(u, _)| *u == unit)?;
+    s[..s.len() - 1].parse::<u64>().ok()?.checked_mul(*factor)
+}
+
+/// Says how to write a setting from before sizes were numbers of GB.
+fn old_keys(text: &str) -> Option<String> {
+    let table: toml::Table = text.parse().ok()?;
+    let disks = table.get("disks").and_then(|d| d.as_table());
+    let found = [("memory", table.get("memory"))]
+        .into_iter()
+        .chain(
+            ["system", "home", "swap"]
+                .into_iter()
+                .map(|k| (k, disks.and_then(|d| d.get(k)))),
+        )
+        .find_map(|(k, v)| Some((k, v?)))?;
+    let (key, value) = found;
+    let new = value
+        .as_str()
+        .and_then(old_size)
+        .map_or("6".to_string(), |b| Size(b).gb());
+    Some(format!(
+        "{key} = {value} is now {key}-gb = {new} (a number of GB, no quotes)"
+    ))
 }
 
 impl Size {
@@ -112,8 +178,10 @@ impl Size {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[serde(rename_all = "kebab-case")]
 pub struct Config {
     pub cpus: u32,
+    #[serde(rename = "memory-gb")]
     pub memory: Size,
     pub disks: Disks,
     /// The guest may set (never read) the host clipboard in attach and shell sessions.
@@ -168,6 +236,7 @@ const MAPS_HELP: &str = r#"# Folders kept in sync between host and guest, both w
 #
 # lazaret start <machine>                             maps with start = true
 # lazaret start <machine> --map project --map notes   only these
+# lazaret start <machine> --map ~/code/x:~/x          a folder for this run (adhoc1, ...)
 # lazaret start <machine> --no-maps                   nothing
 #
 # Guest changes to protected paths are held: see them with 'lazaret held <machine>',
@@ -184,18 +253,24 @@ pub fn default_protect() -> Vec<String> {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Disks {
+    #[serde(rename = "system-gb")]
     pub system: Size,
+    #[serde(rename = "home-gb")]
     pub home: Size,
+    #[serde(rename = "swap-gb")]
     pub swap: Size,
 }
 
-pub const MIN_MEMORY: Size = Size(256 * KIB * KIB);
-pub const MIN_DISK: Size = Size(256 * KIB * KIB);
+pub const MIN_MEMORY: Size = Size(256 * MB);
+pub const MIN_DISK: Size = Size(256 * MB);
 pub const MAX_CPUS: u32 = 64;
 pub const MAX_PORTS: usize = 32;
 
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
+        if let Some(hint) = old_keys(text) {
+            return Err(hint);
+        }
         let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
         config.check()?;
         Ok(config)
@@ -206,13 +281,13 @@ impl Config {
             return Err(format!("cpus must be 1 to {MAX_CPUS}"));
         }
         if self.memory < MIN_MEMORY {
-            return Err(format!("memory must be at least {MIN_MEMORY}"));
+            return Err(format!("memory-gb must be at least {}", MIN_MEMORY.gb()));
         }
         if self.disks.system < MIN_DISK || self.disks.home < MIN_DISK {
-            return Err(format!("system and home disks must be at least {MIN_DISK}"));
-        }
-        if self.disks.swap != Size(0) && self.disks.swap < Size(KIB * KIB) {
-            return Err("swap must be 0 (none) or at least 1M".into());
+            return Err(format!(
+                "system-gb and home-gb must be at least {}",
+                MIN_DISK.gb()
+            ));
         }
         if self.ports.len() > MAX_PORTS {
             return Err(format!("at most {MAX_PORTS} ports per machine"));
@@ -235,9 +310,10 @@ impl Config {
     pub fn to_toml(&self) -> String {
         format!(
             "# Lazaret machine settings. CPUs, memory and swap apply at the next start;\n\
-             # system and home sizes only when the disk is created.\n\
+             # system and home sizes only when the disk is created. Sizes are numbers of GB\n\
+             # (1024^3 bytes): 2, 1.5, 0.25.\n\
              cpus = {}\n\
-             memory = \"{}\"\n\
+             memory-gb = {}\n\
              # Lets the guest set (never read) the host clipboard, like tmux copy over ssh.\n\
              # Only plain text passes. false if you don't trust this guest with it.\n\
              clipboard = {}\n\
@@ -250,13 +326,13 @@ impl Config {
              nested = {}\n\
              \n\
              [disks]\n\
-             system = \"{}\"  # changes over the base: installed packages, edits outside /home\n\
-             home = \"{}\"    # /home/user\n\
-             swap = \"{}\"     # fresh at every start; \"0\" for none\n\
+             system-gb = {}  # changes over the base: installed packages, edits outside /home\n\
+             home-gb = {}    # /home/user\n\
+             swap-gb = {}     # fresh at every start; 0 for none\n\
              \n\
              {MAPS_HELP}",
             self.cpus,
-            self.memory,
+            self.memory.gb(),
             self.clipboard,
             self.ports
                 .iter()
@@ -268,9 +344,9 @@ impl Config {
                 .collect::<Vec<_>>()
                 .join(", "),
             self.nested,
-            self.disks.system,
-            self.disks.home,
-            self.disks.swap
+            self.disks.system.gb(),
+            self.disks.home.gb(),
+            self.disks.swap.gb()
         )
     }
 }
@@ -281,15 +357,42 @@ mod tests {
 
     #[test]
     fn sizes() {
-        assert_eq!("2G".parse(), Ok(Size(2 << 30)));
-        assert_eq!("512m".parse(), Ok(Size(512 << 20)));
-        assert_eq!("1T".parse(), Ok(Size(1 << 40)));
+        assert_eq!("2".parse(), Ok(Size(2 << 30)));
+        assert_eq!("1.5".parse(), Ok(Size(1536 << 20)));
+        assert_eq!("0.25".parse(), Ok(Size(256 << 20)));
         assert_eq!("0".parse(), Ok(Size(0)));
-        for bad in ["", "2", "G", "2GB", "-1G", "1.5G", " 2G", "99999999999999T"] {
+        // Whole MB: 3.4 GB is 3481.6 MB.
+        assert_eq!("3.4".parse(), Ok(Size(3482 << 20)));
+        for bad in [
+            "", "2G", "G", ".", "1.2.3", "-1", " 2", "1e3", "inf", "99999999",
+        ] {
             assert!(bad.parse::<Size>().is_err(), "{bad}");
         }
-        assert_eq!(Size(2 << 30).to_string(), "2G");
-        assert_eq!(Size(1536 << 20).to_string(), "1536M");
+        assert_eq!(Size(2 << 30).gb(), "2");
+        assert_eq!(Size(1536 << 20).gb(), "1.5");
+        assert_eq!(Size(3482 << 20).gb(), "3.4");
+        assert_eq!(Size(0).gb(), "0");
+        assert_eq!(Size(2 << 30).to_string(), "2 GB");
+    }
+
+    #[test]
+    fn old_sizes_say_what_to_write() {
+        let old =
+            "cpus = 2\nmemory = \"6G\"\n[disks]\nsystem = \"32G\"\nhome = \"32G\"\nswap = \"0\"\n";
+        assert_eq!(
+            Config::parse(old).unwrap_err(),
+            "memory = \"6G\" is now memory-gb = 6 (a number of GB, no quotes)"
+        );
+        let half = old
+            .replace("memory = \"6G\"", "memory-gb = 6")
+            .replace("\"32G\"\nhome", "\"512M\"\nhome");
+        assert_eq!(
+            Config::parse(&half).unwrap_err(),
+            "system = \"512M\" is now system-gb = 0.5 (a number of GB, no quotes)"
+        );
+        let quoted =
+            "cpus = 2\nmemory-gb = \"6\"\n[disks]\nsystem-gb = 32\nhome-gb = 32\nswap-gb = 0\n";
+        assert!(Config::parse(quoted).unwrap_err().contains("no quotes"));
     }
 
     #[test]
@@ -313,8 +416,8 @@ mod tests {
         ] {
             assert!(bad.parse::<PortMap>().is_err(), "{bad}");
         }
-        let base = "cpus = 1\nmemory = \"1G\"\n";
-        let disks = "[disks]\nsystem = \"1G\"\nhome = \"1G\"\nswap = \"0\"\n";
+        let base = "cpus = 1\nmemory-gb = 1\n";
+        let disks = "[disks]\nsystem-gb = 1\nhome-gb = 1\nswap-gb = 0\n";
         assert!(Config::parse(&format!("{base}ports = [\"80\", \"90:80\"]\n{disks}")).is_ok());
         assert!(Config::parse(&format!("{base}ports = [\"80\", \"80:90\"]\n{disks}")).is_err());
     }
@@ -353,8 +456,7 @@ mod tests {
 
     #[test]
     fn maps_in_both_forms() {
-        let base =
-            "cpus = 2\nmemory = \"2G\"\n[disks]\nsystem = \"32G\"\nhome = \"32G\"\nswap = \"0\"\n";
+        let base = "cpus = 2\nmemory-gb = 2\n[disks]\nsystem-gb = 32\nhome-gb = 32\nswap-gb = 0\n";
         let text = format!(
             "{base}[maps.a]\nhost = \"~/x\"\nguest = \"~/x\"\nstart = true\n\
              [maps]\nb = {{ host = \"/y\", guest = \"y\", protect = [] }}\n"
@@ -373,8 +475,7 @@ mod tests {
 
     #[test]
     fn maps_help_examples_parse() {
-        let base =
-            "cpus = 2\nmemory = \"2G\"\n[disks]\nsystem = \"32G\"\nhome = \"32G\"\nswap = \"0\"\n";
+        let base = "cpus = 2\nmemory-gb = 2\n[disks]\nsystem-gb = 32\nhome-gb = 32\nswap-gb = 0\n";
         let uncomment = |p: &str| -> String {
             p.lines()
                 .filter(|l| !l.starts_with("# The same"))
@@ -408,14 +509,14 @@ mod tests {
 
     #[test]
     fn bad_configs() {
-        let base =
-            "cpus = 2\nmemory = \"2G\"\n[disks]\nsystem = \"32G\"\nhome = \"32G\"\nswap = \"0\"\n";
+        let base = "cpus = 2\nmemory-gb = 2\n[disks]\nsystem-gb = 32\nhome-gb = 32\nswap-gb = 0\n";
         assert!(Config::parse(base).is_ok());
         for bad in [
             base.replace("cpus = 2", "cpus = 0"),
-            base.replace("\"2G\"", "\"100M\""),
-            base.replace("\"2G\"", "2"),
-            base.replace("swap = \"0\"", "swap = \"0\"\nextra = 1"),
+            base.replace("memory-gb = 2", "memory-gb = 0.1"),
+            base.replace("memory-gb = 2", "memory-gb = \"2\""),
+            base.replace("memory-gb = 2", "memory-gb = -2"),
+            base.replace("swap-gb = 0", "swap-gb = 0\nextra = 1"),
             base.replace("cpus = 2\n", ""),
         ] {
             assert!(Config::parse(&bad).is_err(), "{bad}");

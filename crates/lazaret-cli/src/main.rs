@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use lazaret_proto::valid_session_name;
 
-use config::Size;
+use config::{PortMap, Size};
 use machine::{InitOptions, Machine};
 
 const DEFAULT_SESSION: &str = "main";
@@ -58,29 +58,48 @@ enum Cmd {
         /// Number of CPUs [default: half the host's, 1 to 4]
         #[arg(long)]
         cpus: Option<u32>,
-        /// Memory, like 2G [default: 2G, at most a quarter of the host's]
-        #[arg(long)]
-        memory: Option<Size>,
-        /// System disk size: changes over the base [default: 32G, sparse]
-        #[arg(long, value_name = "SIZE")]
-        system_size: Option<Size>,
-        /// Home disk size: /home/user [default: 32G, sparse]
-        #[arg(long, value_name = "SIZE")]
-        home_size: Option<Size>,
-        /// Swap size, 0 for none [default: same as memory, sparse]
-        #[arg(long, value_name = "SIZE")]
-        swap_size: Option<Size>,
+        /// Memory in GB, like 2 or 1.5 [default: 2, at most a quarter of the host's]
+        #[arg(long, value_name = "GB")]
+        memory_gb: Option<Size>,
+        /// System disk in GB: changes over the base [default: 32, sparse]
+        #[arg(long, value_name = "GB")]
+        system_gb: Option<Size>,
+        /// Home disk in GB: /home/user [default: 32, sparse]
+        #[arg(long, value_name = "GB")]
+        home_gb: Option<Size>,
+        /// Swap in GB, 0 for none [default: same as memory, sparse]
+        #[arg(long, value_name = "GB")]
+        swap_gb: Option<Size>,
     },
     /// Run a machine in this terminal; Ctrl-C powers it off
     Start {
         #[arg(help = MACHINE_HELP)]
         machine: String,
-        /// Sync this map from machine.toml (repeatable) [default: maps with start = true]
-        #[arg(long = "map", value_name = "NAME")]
+        /// Sync a map from machine.toml, or a folder as HOST:GUEST (repeatable; only these)
+        /// [default: maps with start = true]
+        #[arg(long = "map", value_name = "NAME|HOST:GUEST")]
         maps: Vec<String>,
         /// Sync no folders
         #[arg(long, conflicts_with = "maps")]
         no_maps: bool,
+        /// CPUs for this start, instead of machine.toml's
+        #[arg(long)]
+        cpus: Option<u32>,
+        /// Memory in GB for this start, instead of machine.toml's
+        #[arg(long, value_name = "GB")]
+        memory_gb: Option<Size>,
+        /// A guest port for this start, "8765" or "9000:80" (repeatable; replaces machine.toml's)
+        #[arg(long = "port", value_name = "PORT")]
+        ports: Vec<PortMap>,
+        /// No ports for this start
+        #[arg(long, conflicts_with = "ports")]
+        no_ports: bool,
+        /// Nested VMs on for this start
+        #[arg(long, conflicts_with = "no_nested")]
+        nested: bool,
+        /// Nested VMs off for this start
+        #[arg(long)]
+        no_nested: bool,
     },
     /// Terminal in a tmux session of a running machine (detach with Ctrl-b d)
     Attach {
@@ -128,7 +147,7 @@ enum Cmd {
     Edit {
         #[arg(help = MACHINE_HELP)]
         machine: String,
-        /// Open firewall.toml instead: which names the guest may reach
+        /// Open firewall.toml instead: which domains the guest may reach
         #[arg(long)]
         firewall: bool,
     },
@@ -158,17 +177,17 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
         Cmd::Init {
             machine,
             cpus,
-            memory,
-            system_size,
-            home_size,
-            swap_size,
+            memory_gb,
+            system_gb,
+            home_gb,
+            swap_gb,
         } => {
             let opts = InitOptions {
                 cpus,
-                memory,
-                system: system_size,
-                home: home_size,
-                swap: swap_size,
+                memory: memory_gb,
+                system: system_gb,
+                home: home_gb,
+                swap: swap_gb,
             };
             machine::init(&Machine::resolve(&machine)?, opts).map(ok)
         }
@@ -176,12 +195,24 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
             machine,
             maps,
             no_maps,
+            cpus,
+            memory_gb,
+            ports,
+            no_ports,
+            nested,
+            no_nested,
         } => {
             let choice = start::MapChoice {
                 names: maps,
                 none: no_maps,
             };
-            start::run(&Machine::resolve(&machine)?, choice)
+            let over = start::Overrides {
+                cpus,
+                memory: memory_gb,
+                ports: (no_ports || !ports.is_empty()).then_some(ports),
+                nested: (nested || no_nested).then_some(nested),
+            };
+            start::run(&Machine::resolve(&machine)?, choice, over)
         }
         Cmd::Held { machine } => held(&Machine::resolve(&machine)?).map(ok),
         Cmd::Accept { machine, items } => {
@@ -198,14 +229,14 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
             let m = Machine::resolve(&machine)?;
             let socket = m.running_socket()?;
             let config = m.load()?;
-            wait_for_copies(&m, &config)?;
+            wait_for_copies(&m)?;
             attach::run(&socket, Some(session), config.clipboard)
         }
         Cmd::Shell { machine } => {
             let m = Machine::resolve(&machine)?;
             let socket = m.running_socket()?;
             let config = m.load()?;
-            wait_for_copies(&m, &config)?;
+            wait_for_copies(&m)?;
             attach::run(&socket, None, config.clipboard)
         }
         Cmd::Stop { machine } => stop(&Machine::resolve(&machine)?).map(ok),
@@ -218,19 +249,23 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
 
 /// Waits until the first copy of every synced folder is in place in the guest, so nothing
 /// runs there on an empty folder (or writes into it, which would stop the map).
-fn wait_for_copies(m: &Machine, config: &config::Config) -> Result<(), String> {
+fn wait_for_copies(m: &Machine) -> Result<(), String> {
     let rt = m.runtime_dir()?;
+    // Written by start: each map's host folder, ad-hoc ones included.
+    let folders = std::fs::read_to_string(rt.join("maps")).unwrap_or_default();
+    let host = |name: &str| {
+        folders
+            .lines()
+            .find_map(|l| l.split_once('\t').filter(|(n, _)| *n == name))
+            .map(|(_, h)| h.to_string())
+    };
     let mut told = false;
     loop {
         let copying: Vec<String> = sync::states(&rt)
             .into_iter()
             .filter(|(name, state)| {
                 // A copy whose 'lazaret start' is gone never finishes.
-                sync::copying(state)
-                    && config
-                        .maps
-                        .get(name)
-                        .is_some_and(|c| maps::syncing(&c.host))
+                sync::copying(state) && host(name).is_some_and(|h| maps::syncing(&h))
             })
             .map(|(name, _)| name)
             .collect();
@@ -328,8 +363,16 @@ fn held(m: &Machine) -> Result<(), String> {
         "Guest changes to protected paths, kept in {}:",
         paths::tilde(&m.held_dir())
     );
+    let config = m.load().ok();
     for h in &all {
-        out!("  {}", maps::describe(h));
+        let adhoc = config
+            .as_ref()
+            .is_none_or(|c| !c.maps.contains_key(&h.map))
+            .then(|| maps::adhoc_host(m, &h.map))
+            .flatten()
+            .map(|p| format!("  [--map {}]", paths::tilde(&p)))
+            .unwrap_or_default();
+        out!("  {}{adhoc}", maps::describe(h));
     }
     out!(
         "Look at them there, then: lazaret accept {0} [MAP[:PATH]]... or lazaret drop {0} [MAP[:PATH]]...",
@@ -354,7 +397,11 @@ fn review(m: &Machine, items: &[String], accept: bool) -> Result<(), String> {
     for h in &chosen {
         let result = if accept {
             if !config.maps.contains_key(&h.map) {
-                Err(format!("map {} is no longer in machine.toml", h.map))
+                match maps::adhoc_host(m, &h.map) {
+                    Some(host) if host.is_dir() => maps::accept(m, h, &host),
+                    Some(host) => Err(format!("{} is not a folder any more", host.display())),
+                    None => Err(format!("map {} is no longer in machine.toml", h.map)),
+                }
             } else {
                 maps::resolve(m, &config, std::slice::from_ref(&h.map))
                     .and_then(|a| maps::accept(m, h, &a[0].host))
@@ -395,8 +442,17 @@ mod tests {
         let parse = |args: &[&str]| Cli::try_parse_from([&["lazaret"], args].concat());
         assert!(parse(&["attach", "work"]).is_ok());
         assert!(parse(&["attach", "./vm", "dev"]).is_ok());
-        assert!(parse(&["init", "w", "--memory", "4G", "--cpus", "2"]).is_ok());
+        assert!(parse(&["init", "w", "--memory-gb", "4", "--cpus", "2"]).is_ok());
+        assert!(parse(&["init", "w", "--memory-gb", "1.5", "--swap-gb", "0"]).is_ok());
+        assert!(parse(&["init", "w", "--memory-gb", "4G"]).is_err());
         assert!(parse(&["init", "w", "--memory", "4"]).is_err());
+        assert!(parse(&["start", "w", "--cpus", "8", "--memory-gb", "12"]).is_ok());
+        assert!(parse(&["start", "w", "--port", "3000", "--port", "9000:80"]).is_ok());
+        assert!(parse(&["start", "w", "--port", "3000", "--no-ports"]).is_err());
+        assert!(parse(&["start", "w", "--port", "http"]).is_err());
+        assert!(parse(&["start", "w", "--nested"]).is_ok());
+        assert!(parse(&["start", "w", "--nested", "--no-nested"]).is_err());
+        assert!(parse(&["start", "w", "--map", "~/x:~/x", "--map", "p"]).is_ok());
         assert!(parse(&["start"]).is_err());
         assert!(parse(&["start", "w", "--map", "a", "--map", "b"]).is_ok());
         assert!(parse(&["start", "w", "--map", "a", "--no-maps"]).is_err());

@@ -114,13 +114,25 @@ machine lives in `~/.local/share/lazaret/machines/<name>/`; give it a path (`./v
 to put it anywhere else.
 
 ```
-lazaret init my-first-machine --cpus 4 --memory 8G   # defaults: half the CPUs (up to 4), 2G memory
-lazaret edit my-first-machine                        # open machine.toml in $EDITOR, then check it
-lazaret edit my-first-machine --firewall             # the same for firewall.toml (see Network)
-lazaret status my-first-machine                      # running or not, settings, firewall, disks
-lazaret list                                         # all machines
-lazaret attach my-first-machine [session]            # another tmux session than 'main'
-lazaret reset my-first-machine                       # throw away installed packages; /home is kept
+lazaret init my-first-machine --cpus 4 --memory-gb 8   # defaults: half the CPUs (up to 4), 2 GB
+lazaret edit my-first-machine                          # open machine.toml in $EDITOR, then check it
+lazaret edit my-first-machine --firewall               # the same for firewall.toml (see Network)
+lazaret status my-first-machine                        # running or not, settings, firewall, disks
+lazaret list                                           # all machines
+lazaret attach my-first-machine [session]              # another tmux session than 'main'
+lazaret reset my-first-machine                         # throw away installed packages, keep /home
+```
+
+Sizes, in `machine.toml` and on the command line, are numbers of GB (1024³ bytes): `2`, `1.5`,
+`0.25`.
+
+`lazaret start` can change settings for one run without touching `machine.toml`: `--cpus`,
+`--memory-gb`, `--port` (repeatable; replaces the file's ports), `--no-ports`, `--nested`,
+`--no-nested`, and `--map` (see [Synced folders](#synced-folders)). `status` shows the flags a
+running machine was started with.
+
+```
+lazaret start my-first-machine --cpus 8 --memory-gb 12 --port 3000
 ```
 
 ## Network
@@ -156,7 +168,7 @@ Every answer adds a line to `firewall.toml`, so the file shows everything you de
 
 For a program you trust that reaches many sites, tick "Same answer for every new domain until the
 machine stops" in the window, then pick allow or deny for this run (the other buttons are off
-while it is ticked). It adds `this_run = "allow"` (or `"deny"`) to the file, and every domain not
+while it is ticked). It adds `this-run = "allow"` (or `"deny"`) to the file, and every domain not
 listed gets that answer, each still added as a "this run" line. It covers everything in the
 machine, not just one program. Delete the line to be asked again; it is removed with the other
 "this run" lines.
@@ -197,6 +209,17 @@ guest = "~/project"     # in the guest, ~ is /home/user
 start = true            # sync at every start; or: lazaret start my-first-machine --map project
 ```
 
+A folder can also be synced for one run without a map in `machine.toml`, written as
+`HOST:GUEST`, both sides always given, even when they are the same:
+
+```
+lazaret start my-first-machine --map ~/code/scratch:~/scratch
+```
+
+It is named `adhoc1`, `adhoc2` and so on, follows the same rules as other maps, and its held
+changes can still be accepted after the run. Any `--map` means only the maps given; `--no-maps`
+syncs none.
+
 - At start, the host folder is copied into the guest; `attach` and `shell` wait until the copy
   is there. After that, changes on either side reach the other within a second or two. When
   the machine stops, the guest sends its last changes first. Guest folders made for a map are
@@ -224,7 +247,7 @@ start = true            # sync at every start; or: lazaret start my-first-machin
 ## Disks and where things live
 
 Every disk is a plain ext4 image file. The files are sparse: they take only the space that is
-used, and space freed in the guest goes back to the host. A new machine's 32G disks take a few
+used, and space freed in the guest goes back to the host. A new machine's 32 GB disks take a few
 MB.
 
 | Disk | In the guest | Kept |
@@ -243,7 +266,7 @@ On the host:
 - **A machine folder** holds `machine.toml`, `firewall.toml`, the disks, the guest log
   (`serial.log`), and `held/` once folders are synced. It is a complete backup of the machine.
   Copy it while the machine is stopped, with a tool that keeps sparse files
-  (`cp -a --sparse=always`, `rsync -aS`, `tar -S`), or the 32G disks become 32G files.
+  (`cp -a --sparse=always`, `rsync -aS`, `tar -S`), or the 32 GB disks become 32 GB files.
 - **Build files** (downloads, images, the hypervisor, kernel and init) live in
   `~/.cache/lazaret`; set `LAZARET_CACHE` to move them. `make distclean` removes them.
   Machines stay, but need `make build` again before they can start. The build

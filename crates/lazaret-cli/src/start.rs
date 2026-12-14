@@ -18,7 +18,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::cache::{self, Runtime};
-use crate::config::Size;
+use crate::config::{PortMap, Size};
 use crate::machine::Machine;
 use crate::maps::{self, Active};
 use crate::{control, disk, host, paths, sync};
@@ -31,16 +31,59 @@ const READY_LINE: &str = "lazaret-init: ready";
 /// Sparse: costs only what the synced folders use.
 const MAPS_DISK_SIZE: u64 = 64 << 30;
 
-/// Which maps a run syncs: those named, none, or the ones marked start = true.
+/// Which maps a run syncs: those named (or HOST:GUEST folders), none, or the ones marked
+/// start = true.
 pub struct MapChoice {
     pub names: Vec<String>,
     pub none: bool,
 }
 
-pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
-    let config = m.load()?;
+/// Settings for this start only, instead of machine.toml's.
+pub struct Overrides {
+    pub cpus: Option<u32>,
+    pub memory: Option<Size>,
+    pub ports: Option<Vec<PortMap>>,
+    pub nested: Option<bool>,
+}
+
+impl Overrides {
+    /// The flags, as status shows them: "--cpus 8 --no-ports".
+    fn text(&self, choice: &MapChoice) -> String {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(n) = self.cpus {
+            out.push(format!("--cpus {n}"));
+        }
+        if let Some(s) = self.memory {
+            out.push(format!("--memory-gb {}", s.gb()));
+        }
+        match &self.ports {
+            Some(p) if p.is_empty() => out.push("--no-ports".into()),
+            Some(p) => out.extend(p.iter().map(|p| format!("--port {p}"))),
+            None => {}
+        }
+        match self.nested {
+            Some(true) => out.push("--nested".into()),
+            Some(false) => out.push("--no-nested".into()),
+            None => {}
+        }
+        if choice.none {
+            out.push("--no-maps".into());
+        }
+        out.extend(choice.names.iter().map(|n| format!("--map {n}")));
+        out.join(" ")
+    }
+}
+
+pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, String> {
+    let mut config = m.load()?;
+    let started_with = over.text(&choice);
+    config.cpus = over.cpus.unwrap_or(config.cpus);
+    config.memory = over.memory.unwrap_or(config.memory);
+    config.ports = over.ports.unwrap_or(config.ports);
+    config.nested = over.nested.unwrap_or(config.nested);
+    let (names, adhoc) = maps::select(m, &mut config, &choice.names, choice.none)?;
+    config.check()?;
     host::check_fits(&config)?;
-    let names = maps::select(&config, &choice.names, choice.none)?;
     let active = maps::resolve(m, &config, &names)?;
     let runtime = Runtime::find()?;
     let lock = m.lock()?.ok_or_else(|| {
@@ -99,6 +142,17 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
     // Everything after this point is cleaned up below, also on errors.
     let result = (|| -> Result<ExitCode, String> {
         clear_dir(&rt);
+        let _ = fs::write(rt.join("started-with"), &started_with);
+        // Which host folder each map syncs, for attach and shell (ad-hoc maps are not in
+        // machine.toml), and for 'lazaret accept' after the run.
+        let lines: String = active
+            .iter()
+            .map(|a| format!("{}\t{}\n", a.name, a.host.display()))
+            .collect();
+        let _ = fs::write(rt.join("maps"), lines);
+        for a in active.iter().filter(|a| adhoc.contains(&a.name)) {
+            maps::remember_adhoc(m, a)?;
+        }
 
         // Swap holds pieces of guest memory: new for every start, removed after.
         let _ = fs::remove_file(m.swap_disk());
@@ -250,6 +304,7 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
         firewall.end_run();
         result
     })();
+    maps::forget_adhoc(m, &adhoc);
     let _ = fs::remove_file(m.swap_disk());
     if result.is_err() {
         // Nothing was synced yet: the host has everything.

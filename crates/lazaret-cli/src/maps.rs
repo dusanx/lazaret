@@ -11,7 +11,7 @@ use lazaret_sync::fsops::{Kind, Root, kind};
 use lazaret_sync::path::{self as spath, Protect};
 use rustix::fs::{FlockOperation, flock};
 
-use crate::config::Config;
+use crate::config::{Config, MapConfig, default_protect};
 use crate::machine::{self, Machine, fnv1a};
 use crate::paths;
 
@@ -27,29 +27,134 @@ pub struct Active {
     pub protect: Protect,
 }
 
-/// The maps for this run: those named, or else those marked start = true.
-pub fn select(config: &Config, chosen: &[String], none: bool) -> Result<Vec<String>, String> {
+/// Is this --map a folder (HOST:GUEST) rather than a map name from machine.toml?
+fn is_folder(item: &str) -> bool {
+    item.contains('/') || item.starts_with(['~', '.'])
+}
+
+/// The maps for this run: those named, or else those marked start = true. HOST:GUEST
+/// folders are added to `config` as maps named adhoc1, adhoc2...; their names come second.
+pub fn select(
+    m: &Machine,
+    config: &mut Config,
+    chosen: &[String],
+    none: bool,
+) -> Result<(Vec<String>, Vec<String>), String> {
     if none {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     if chosen.is_empty() {
-        return Ok(config
+        let names = config
             .maps
             .iter()
             .filter(|(_, c)| c.start)
             .map(|(n, _)| n.clone())
-            .collect());
+            .collect();
+        return Ok((names, Vec::new()));
     }
     let mut out: Vec<String> = Vec::new();
-    for name in chosen {
-        if !config.maps.contains_key(name) {
-            return Err(format!("there is no map {name:?} in machine.toml"));
+    let mut adhoc: Vec<String> = Vec::new();
+    for item in chosen {
+        if is_folder(item) {
+            let (host, guest) = folder_map(item)?;
+            let name = (1..)
+                .map(|n| format!("adhoc{n}"))
+                .find(|n| !config.maps.contains_key(n) && !held_name_used(m, n))
+                .unwrap_or_default();
+            config.maps.insert(
+                name.clone(),
+                MapConfig {
+                    host,
+                    guest,
+                    start: false,
+                    protect: default_protect(),
+                },
+            );
+            adhoc.push(name.clone());
+            out.push(name);
+            continue;
         }
-        if !out.contains(name) {
-            out.push(name.clone());
+        if !config.maps.contains_key(item) {
+            return Err(format!(
+                "there is no map {item:?} in machine.toml (a folder is written HOST:GUEST, \
+                 like ~/code/x:~/x)"
+            ));
+        }
+        if !out.contains(item) {
+            out.push(item.clone());
         }
     }
-    Ok(out)
+    Ok((out, adhoc))
+}
+
+/// HOST:GUEST from --map, both always given, even when the same ("~/vm:~/vm").
+fn folder_map(item: &str) -> Result<(String, String), String> {
+    let (host, guest) = item.split_once(':').ok_or_else(|| {
+        format!("--map {item}: write the folder as HOST:GUEST, like ~/code/x:~/x")
+    })?;
+    if guest.contains(':') {
+        return Err(format!(
+            "--map {item}: paths with ':' are not supported in HOST:GUEST"
+        ));
+    }
+    if host.is_empty() || guest.is_empty() {
+        return Err(format!(
+            "--map {item}: both sides are needed, like ~/code/x:~/x"
+        ));
+    }
+    // The shell turns a ~ after ':' into the host's home in some setups.
+    if let Ok(home) = paths::home()
+        && Path::new(guest).starts_with(&home)
+        && !guest.starts_with(GUEST_HOME)
+    {
+        return Err(format!(
+            "--map {item}: the guest side {guest} is a host path (the shell expanded ~); \
+             quote it, like '~/x', or write it without ~, like x"
+        ));
+    }
+    let host = match host {
+        h if h.starts_with(['/', '~']) => h.to_string(),
+        h => std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(h)
+            .display()
+            .to_string(),
+    };
+    Ok((host, guest.to_string()))
+}
+
+/// Does a map name still have held changes, or a remembered folder, from an earlier run?
+fn held_name_used(m: &Machine, name: &str) -> bool {
+    m.held_dir().join(name).exists() || adhoc_file(m, name).exists()
+}
+
+/// Where an ad-hoc map's host folder is remembered, next to its held changes. Map names
+/// have no '.', so this never looks like a map.
+fn adhoc_file(m: &Machine, name: &str) -> PathBuf {
+    m.held_dir().join(format!("{name}.host"))
+}
+
+/// Remembers an ad-hoc map's folder, so its held changes can be accepted after the run.
+pub fn remember_adhoc(m: &Machine, a: &Active) -> Result<(), String> {
+    paths::private_dir(&m.held_dir())?;
+    fs::write(adhoc_file(m, &a.name), format!("{}\n", a.host.display()))
+        .map_err(|e| format!("{}: {e}", m.held_dir().display()))
+}
+
+/// The host folder of an ad-hoc map from an earlier run.
+pub fn adhoc_host(m: &Machine, name: &str) -> Option<PathBuf> {
+    let text = fs::read_to_string(adhoc_file(m, name)).ok()?;
+    Some(PathBuf::from(text.trim_end_matches('\n')))
+}
+
+/// After a run: forgets ad-hoc folders that have no held changes.
+pub fn forget_adhoc(m: &Machine, names: &[String]) {
+    for name in names {
+        if !m.held_dir().join(name).exists() {
+            let _ = fs::remove_file(adhoc_file(m, name));
+        }
+    }
+    let _ = fs::remove_dir(m.held_dir());
 }
 
 /// The guest path, absolute: "~/x", "x" and "/home/user/x" all mean /home/user/x.
@@ -340,6 +445,7 @@ pub fn held(m: &Machine) -> Vec<Held> {
     let mut names: Vec<String> = maps
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.contains('.'))
         .collect();
     names.sort();
     for map in names {
@@ -433,7 +539,9 @@ pub fn forget(m: &Machine, h: &Held) -> Result<(), String> {
         }
         p = spath::split(&p).0.to_vec();
     }
-    let _ = fs::remove_dir(m.held_dir().join(&h.map));
+    if fs::remove_dir(m.held_dir().join(&h.map)).is_ok() {
+        let _ = fs::remove_file(adhoc_file(m, &h.map));
+    }
     let _ = fs::remove_dir(m.held_dir());
     Ok(())
 }

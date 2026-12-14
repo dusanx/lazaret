@@ -1,4 +1,4 @@
-//! firewall.toml: which names the guest may reach, and questions about names it doesn't list.
+//! firewall.toml: which domains the guest may reach, and questions about domains it doesn't list.
 //!
 //! A rule names one host exactly ("github.com"), or every name under one ("*.github.com", not
 //! github.com itself). The most specific rule wins. Names with no rule follow `default`.
@@ -84,11 +84,11 @@ pub fn parse(text: &str) -> Result<Rules, String> {
                     _ => return Err("default must be \"ask\", \"allow\" or \"deny\"".into()),
                 }
             }
-            "this_run" => {
+            "this-run" => {
                 rules.this_run = match value.as_str() {
                     Some("allow") => Some(true),
                     Some("deny") => Some(false),
-                    _ => return Err("this_run must be \"allow\" or \"deny\"".into()),
+                    _ => return Err("this-run must be \"allow\" or \"deny\"".into()),
                 }
             }
             "hours" => {
@@ -310,12 +310,12 @@ pub fn set_in_text(
     Ok(new)
 }
 
-/// The file's text without its "this run" lines and `this_run`, or None if it has none.
+/// The file's text without its "this run" lines and `this-run`, or None if it has none.
 pub fn without_run(text: &str) -> Option<String> {
     strip_run(text, true)
 }
 
-/// Removes `this_run`, and with `hosts` the "this run" lines too.
+/// Removes `this-run` (or this_run, its old name), and with `hosts` the "this run" lines too.
 fn strip_run(text: &str, hosts: bool) -> Option<String> {
     let mut in_hosts = false;
     let mut top = true;
@@ -326,7 +326,7 @@ fn strip_run(text: &str, hosts: bool) -> Option<String> {
         if t.starts_with('[') {
             in_hosts = t.starts_with("[hosts]");
             top = false;
-        } else if top && entry(l).is_some_and(|(k, _)| k == "this_run") {
+        } else if top && entry(l).is_some_and(|(k, _)| k == "this-run" || k == "this_run") {
             removed = true;
             continue;
         } else if hosts
@@ -342,11 +342,11 @@ fn strip_run(text: &str, hosts: bool) -> Option<String> {
     removed.then_some(out)
 }
 
-/// The file's text with `this_run` set, on the line after `default` (or first).
+/// The file's text with `this-run` set, on the line after `default` (or first).
 pub fn set_this_run(text: &str, allow: bool) -> Result<String, String> {
     let word = if allow { "allow" } else { "deny" };
     let line =
-        format!("this_run = \"{word}\"  # every domain not listed, until the machine stops\n");
+        format!("this-run = \"{word}\"  # every domain not listed, until the machine stops\n");
     let base = strip_run(text, false).unwrap_or_else(|| text.to_string());
     let mut out = String::new();
     let mut top = true;
@@ -365,7 +365,7 @@ pub fn set_this_run(text: &str, allow: bool) -> Result<String, String> {
     let new = if placed { out } else { format!("{line}{base}") };
     let rules = parse(&new).map_err(|e| format!("the result would not parse ({e})"))?;
     if rules.this_run != Some(allow) {
-        return Err("could not place this_run; add it by hand".into());
+        return Err("could not place this-run; add it by hand".into());
     }
     Ok(new)
 }
@@ -404,7 +404,7 @@ hours = 12
 # "until 2026-12-31 18:00 UTC" or "this run" (removed when the machine stops). Answers to
 # questions are added here; a question with no answer adds a deny for 5 minutes, marked
 # with # no answer: change it to decide the domain for good. The question window can also
-# add a this_run line after default: it allows or denies every domain not listed, until
+# add a this-run line after default: it allows or denies every domain not listed, until
 # the machine stops.
 [hosts]
 # Debian packages (apt):
@@ -496,16 +496,14 @@ impl Firewall {
     /// Reads `path`, first removing "this run" lines a run left; fails if it is missing or
     /// broken.
     pub fn open(path: PathBuf, interactive: bool) -> Result<Firewall, String> {
-        let mut text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let rules = parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let rules = match without_run(&text) {
-            Some(new) => {
-                replace(&path, &new).map_err(|e| format!("{}: {e}", path.display()))?;
-                text = new;
-                parse(&text).map_err(|e| format!("{}: {e}", path.display()))?
-            }
-            None => rules,
-        };
+        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Parsed without the run lines (an old this_run included); a broken file is not written.
+        let clean = without_run(&text);
+        let rules = parse(clean.as_deref().unwrap_or(&text))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(new) = &clean {
+            replace(&path, new).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
         let seen = stamp(&path);
         Ok(Firewall {
             path,
@@ -628,7 +626,7 @@ impl Firewall {
                         st.seen = stamp(&self.path);
                         format!(
                             "{word} {host}, and every domain not listed is {every} until the \
-                             machine stops (this_run in firewall.toml; delete it to end this)"
+                             machine stops (this-run in firewall.toml; delete it to end this)"
                         )
                     }
                     Err(e) => {
@@ -686,7 +684,7 @@ impl Firewall {
         replace(&self.path, &set_this_run(&text, allow)?)
     }
 
-    /// Like decided(), and a name settled by `this_run` gets its own "this run" line.
+    /// Like decided(), and a name settled by `this-run` gets its own "this run" line.
     fn settle(&self, st: &mut State, host: &str) -> Option<Verdict> {
         let verdict = decided(st, host)?;
         if st.rules.rule_for(host, now()).is_none()
@@ -764,7 +762,7 @@ fn decided(st: &State, host: &str) -> Option<Verdict> {
     }
     match st.rules.this_run {
         Some(true) => return Some(Verdict::Allow),
-        Some(false) => return deny("denied for this run (this_run in firewall.toml)"),
+        Some(false) => return deny("denied for this run (this-run in firewall.toml)"),
         None => {}
     }
     match st.rules.default {
@@ -1039,6 +1037,15 @@ mod tests {
         assert!(
             parse("[hosts]\n\"a.com\" = \"allow until 2026-12-31 18:00 UTC this run\"").is_err()
         );
+        // An old spelling, left by a crash before the rename, goes too.
+        let old = "default = \"ask\"\nthis_run = \"allow\"\n[hosts]\n";
+        let p = scratch(old);
+        Firewall::open(p.clone(), false).unwrap();
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            "default = \"ask\"\n[hosts]\n"
+        );
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
         // Left by a run that never cleaned up: the next one does.
         let p = scratch(text);
         let fw = Firewall::open(p.clone(), false).unwrap();
@@ -1054,11 +1061,11 @@ mod tests {
         let text = template(Default::Ask);
         let new = set_this_run(&text, true).unwrap();
         assert!(new.contains(
-            "default = \"ask\"\nthis_run = \"allow\"  # every domain not listed, until the machine stops\n"
+            "default = \"ask\"\nthis-run = \"allow\"  # every domain not listed, until the machine stops\n"
         ));
         // Set again: replaced, not added twice.
         let again = set_this_run(&new, false).unwrap();
-        assert_eq!(again.matches("this_run =").count(), 1);
+        assert_eq!(again.matches("this-run =").count(), 1);
         assert_eq!(parse(&again).unwrap().this_run, Some(false));
         // Host lines stay; cleanup takes both.
         let with_line = format!("{again}\"a.com\" = \"allow this run\"\n");
@@ -1073,9 +1080,9 @@ mod tests {
         // No default line: it goes first.
         assert_eq!(
             set_this_run("[hosts]\n", true).unwrap(),
-            "this_run = \"allow\"  # every domain not listed, until the machine stops\n[hosts]\n"
+            "this-run = \"allow\"  # every domain not listed, until the machine stops\n[hosts]\n"
         );
-        assert!(parse("this_run = \"maybe\"").is_err());
+        assert!(parse("this-run = \"maybe\"").is_err());
     }
 
     #[test]
@@ -1109,7 +1116,7 @@ mod tests {
         assert_eq!(fw.check("third.com"), Verdict::Allow);
         assert!(fw.questions().is_empty());
         let text = fs::read_to_string(&p).unwrap();
-        assert!(text.contains("this_run = \"allow\""));
+        assert!(text.contains("this-run = \"allow\""));
         for h in ["first.com", "second.com", "third.com"] {
             assert!(
                 text.contains(&format!("\"{h}\" = \"allow this run\"")),
@@ -1122,7 +1129,7 @@ mod tests {
         // The end of the run takes it all away.
         fw.end_run();
         let text = fs::read_to_string(&p).unwrap();
-        assert!(!text.contains("this_run =") && !text.contains("allow this run\""));
+        assert!(!text.contains("this-run =") && !text.contains("allow this run\""));
         let fw2 = Arc::clone(&fw);
         let w = std::thread::spawn(move || fw2.check("fourth.com"));
         while fw.questions().is_empty() {

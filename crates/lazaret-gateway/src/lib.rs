@@ -1,7 +1,7 @@
 //! The host side of the guest's network. The guest has no network card; its proxy port
 //! reaches this gateway over vsock, one connection per proxy connection.
 //!
-//! The machine's firewall.toml decides each name (firewall.rs); loopback, private,
+//! The machine's firewall.toml decides each domain (firewall.rs); loopback, private,
 //! link-local and other special addresses, and the host's own addresses, are always refused.
 //! Names are resolved here, on the host, and the connection goes to the exact address that
 //! was checked. A TLS tunnel must ask the server for the name it was opened for (sni.rs).

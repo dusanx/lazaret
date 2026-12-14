@@ -302,14 +302,17 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
     if !m.named {
         remember(&m.dir)?;
     }
+    let swap = match config.disks.swap {
+        Size(0) => "no swap".to_string(),
+        s => format!("swap {s}"),
+    };
     out!(
-        "Created {}: {} CPUs, {} memory, disks system {} and home {} (sparse), swap {}.",
+        "Created {}: {} CPUs, {} memory, disks system {} and home {} (sparse), {swap}.",
         m.display(),
         config.cpus,
         config.memory,
         config.disks.system,
-        config.disks.home,
-        config.disks.swap
+        config.disks.home
     );
     out!("Settings: {}", paths::tilde(&m.config_path()));
     out!("Start it with: lazaret start {}", m.cli_arg());
@@ -370,7 +373,14 @@ pub fn status(m: &Machine) -> Result<(), String> {
                 }
             })
             .unwrap_or_else(|e| format!("unknown ({e})"));
-        format!("running{pid}, sessions: {sessions}")
+        let with = m
+            .runtime_dir()
+            .ok()
+            .and_then(|d| fs::read_to_string(d.join("started-with")).ok())
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| format!(", started with {}", t.trim()))
+            .unwrap_or_default();
+        format!("running{pid}, sessions: {sessions}{with}")
     } else {
         "stopped".to_string()
     };
