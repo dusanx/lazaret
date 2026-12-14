@@ -1,7 +1,7 @@
 # A firewall question as a GTK 4 window. lazaret runs it with python3 -I -c and these
 # arguments: machine, host, hours, seconds, and the logo PNG on stdin (run as a file from a
-# terminal, it reads doc/logo.png instead). It prints the answer key (a A r d D R) and exits
-# 0, or exits 1 when closed without an answer. lazaret ends it when the question is settled
+# terminal, it reads doc/logo.png instead). It prints the answer key (a A r d D R; r+ or R+
+# with the checkbox) and exits 0, or exits 1 when closed without an answer. lazaret ends it when the question is settled
 # elsewhere.
 import sys
 
@@ -37,18 +37,22 @@ button.r { background: alpha(#2ec27e, 0.25); }
 button.a { background: alpha(#26a269, 0.5); }
 button.A { background: #1a7f4b; color: white; }
 button:hover { filter: brightness(1.1); }
+/* Off while the checkbox is ticked; before the first second all are, so not there. */
+button.off { opacity: 0.3; }
 .key { font-family: monospace; font-weight: bold; padding: 0 6px; border-radius: 4px;
        background: alpha(currentColor, 0.15); }
 """
 
 app = Gtk.Application(application_id="org.lazaret.Question",
                       flags=Gio.ApplicationFlags.NON_UNIQUE)
-state = {"code": 1, "ready": False, "left": seconds}
+state = {"code": 1, "ready": False, "left": seconds, "all": False}
+# The answers the checkbox works with.
+RUN_KEYS = "rR"
 
 
 def answer(key):
-    if state["ready"]:
-        print(key, flush=True)
+    if state["ready"] and (key in RUN_KEYS or not state["all"]):
+        print(key + ("+" if state["all"] else ""), flush=True)
         state["code"] = 0
         app.quit()
 
@@ -64,24 +68,37 @@ def activate(app):
     # Above the user's own gtk.css too: in this window the colours carry meaning.
     Gtk.StyleContext.add_provider_for_display(win.get_display(), css,
                                               Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
+    # Centred, so a window made taller than this (by the window manager) stays balanced.
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=18,
-                  margin_bottom=18, margin_start=18, margin_end=18)
-    who = Gtk.Label(label=f"{machine} wants to reach", use_markup=False)
+                  margin_bottom=22, margin_start=18, margin_end=18,
+                  valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+    who = Gtk.Label()
+    who.set_markup(f"Lazaret machine <b>{GLib.markup_escape_text(machine)}</b> wants to reach")
     name = Gtk.Label(label=host, use_markup=False, selectable=False)
     name.add_css_class("host")
     note = Gtk.Label(use_markup=False)
     note.add_css_class("dim")
     text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True,
                    valign=Gtk.Align.CENTER)
+    # The note and the checkbox share a row, centred, so their texts line up.
+    every = Gtk.CheckButton(label="Same answer for every new domain until the machine stops",
+                            sensitive=False, valign=Gtk.Align.CENTER)
+    every.set_focusable(False)
+    note.set_hexpand(True)
+    note.set_valign(Gtk.Align.CENTER)
+    last = Gtk.Box(spacing=16)
+    last.append(note)
+    last.append(every)
     for w in (who, name, note):
         w.set_xalign(0)
+    for w in (who, name, last):
         text.append(w)
     head = Gtk.Box(spacing=16)
     if logo:
         try:
             texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(logo))
             image = Gtk.Image.new_from_paintable(texture)
-            image.set_pixel_size(56)
+            image.set_pixel_size(76)
             head.append(image)
         except GLib.Error:
             pass
@@ -105,9 +122,18 @@ def activate(app):
             b.connect("clicked", lambda _b, k=key: answer(k))
             b.add_css_class(key)
             line.append(b)
-            buttons.append(b)
+            buttons.append((b, key))
         row.append(line)
     box.append(row)
+
+    def toggled(check):
+        state["all"] = check.get_active()
+        for b, key in buttons:
+            on = key in RUN_KEYS or not state["all"]
+            b.set_sensitive(on)
+            (b.remove_css_class if on else b.add_css_class)("off")
+
+    every.connect("toggled", toggled)
 
     keys = Gtk.EventControllerKey()
 
@@ -130,8 +156,9 @@ def activate(app):
 
     def ready():
         state["ready"] = True
-        for b in buttons:
+        for b, _key in buttons:
             b.set_sensitive(True)
+        every.set_sensitive(True)
         show_note()
         return False
 

@@ -18,6 +18,14 @@ is inspected.
 > can use it on the sites you allow). Expect the machine folder layout to change. Synced
 > folders also sync deletes, so keep your own backups of the folders you sync.
 
+<p align="center">
+  <img src="doc/dialog.png" alt="Lazaret asking whether a machine may reach deb.debian.org"
+       width="620">
+</p>
+
+<p align="center"><em>Domains a machine wants to reach that its firewall.toml doesn't list are
+asked about, and the answer is added to the file.</em></p>
+
 ## What works today
 
 - The VM boots in well under a second (Cloud Hypervisor on KVM) and has **no network card**.
@@ -28,9 +36,9 @@ is inspected.
   security boundary; the VM is.
 - Terminals from the host: `lazaret attach` (tmux, survives disconnects) and `lazaret shell`.
 - Network through a gateway on the host. Tools that use `http_proxy`/`https_proxy` (apt, curl,
-  pip, npm, cargo, git over https) work. The gateway resolves names itself, refuses loopback,
+  pip, npm, cargo, git over https) work. The gateway looks up domains itself, refuses loopback,
   private and link-local addresses (your LAN, your host, cloud metadata), and logs every
-  connection. Each machine's `firewall.toml` decides which names the guest may reach, and asks
+  connection. Each machine's `firewall.toml` decides which domains the guest may reach, and asks
   you about the rest. Tools that ignore the proxy have no way out, except ssh and other plain
   TCP through a proxy command (see [Network](#network)).
 - Host folders synced into the guest, both ways. Guest changes to files that would run code on
@@ -57,7 +65,7 @@ is inspected.
 
 ## Design
 
-- **No network card.** All traffic goes through a gateway on the host, which decides by name
+- **No network card.** All traffic goes through a gateway on the host, which decides by domain
   what is allowed.
 - **Credentials stay out of the VM.** Planned: the gateway adds them to requests on the way out,
   only for the host they belong to.
@@ -85,16 +93,16 @@ The build ends by printing where the `lazaret` command is (`target/release/lazar
 copy it onto your PATH, then create a machine and start it:
 
 ```
-lazaret init work
-lazaret start work     # runs in this terminal and shows the guest log; Ctrl-C stops it
+lazaret init my-first-machine
+lazaret start my-first-machine     # runs in this terminal and shows the guest log; Ctrl-C stops it
 ```
 
 The start takes about a second. Then, in another terminal:
 
 ```
-lazaret attach work    # tmux session 'main'; detach with Ctrl-b d
-lazaret shell work     # plain shell
-lazaret stop work      # power off
+lazaret attach my-first-machine    # tmux session 'main'; detach with Ctrl-b d
+lazaret shell my-first-machine     # plain shell
+lazaret stop my-first-machine      # power off
 ```
 
 `make` lists the build targets and `lazaret --help` the commands.
@@ -106,44 +114,54 @@ machine lives in `~/.local/share/lazaret/machines/<name>/`; give it a path (`./v
 to put it anywhere else.
 
 ```
-lazaret init work --cpus 4 --memory 8G   # defaults: half the host's CPUs (up to 4), 2G memory
-lazaret edit work                        # open machine.toml in $EDITOR, then check it
-lazaret edit work --firewall             # the same for firewall.toml (see Network)
-lazaret status work                      # running or not, settings, firewall, disks
-lazaret list                             # all machines
-lazaret attach work [session]            # another tmux session than 'main'
-lazaret reset work                       # throw away installed packages; /home is kept
+lazaret init my-first-machine --cpus 4 --memory 8G   # defaults: half the CPUs (up to 4), 2G memory
+lazaret edit my-first-machine                        # open machine.toml in $EDITOR, then check it
+lazaret edit my-first-machine --firewall             # the same for firewall.toml (see Network)
+lazaret status my-first-machine                      # running or not, settings, firewall, disks
+lazaret list                                         # all machines
+lazaret attach my-first-machine [session]            # another tmux session than 'main'
+lazaret reset my-first-machine                       # throw away installed packages; /home is kept
 ```
 
 ## Network
 
-Each machine has a `firewall.toml` next to its `machine.toml`. It lists which names the guest
-may reach. Changes apply to new connections at once, even while the machine runs. If an edit
+Each machine has a `firewall.toml` next to its `machine.toml`. It lists which domains the
+guest may reach. Changes apply to new connections at once, even while the machine runs. If an edit
 breaks the file, the last good rules stay in force and the `lazaret start` terminal says so.
 
 ```toml
-default = "ask"        # names with no rule: "ask", "allow" or "deny"
+default = "ask"        # domains with no rule: "ask", "allow" or "deny"
 hours = 12             # how long an "a" or "d" answer lasts
 
 [hosts]
-"github.com" = "allow"                              # that name only
-"*.github.com" = "allow"                            # every name under it, not github.com
+"github.com" = "allow"                              # that domain only
+"*.github.com" = "allow"                            # every domain under it, not github.com
 "gist.github.com" = "deny"                          # the most specific rule wins
 "example.org" = "allow until 2026-12-31 18:00 UTC"  # ignored after that time
+"pypi.org" = "allow this run"                       # removed when the machine stops
 ```
 
-For a name with no rule, the `lazaret start` terminal asks, rings the bell, and shows the
+For a domain with no rule, the `lazaret start` terminal asks, rings the bell, and shows the
 number of waiting questions in its window title. The connection waits up to 15 seconds for one
 key:
 
 ```
-gateway: work wants to reach deb.debian.org (15s, then denied)
+gateway: my-first-machine wants to reach deb.debian.org (15s, then denied)
          a allow 12h  A allow always  r allow this run  d deny 12h  D deny always  R deny this run
 ```
 
-`a`, `A`, `d` and `D` add a line to `firewall.toml`; `r` and `R` last until the machine stops.
+Every answer adds a line to `firewall.toml`, so the file shows everything you decided. `r` and
+`R` write `"allow this run"` and `"deny this run"`, which are removed when the machine stops
+(after a crash, at its next start).
+
+For a program you trust that reaches many sites, tick "Same answer for every new domain until the
+machine stops" in the window, then pick allow or deny for this run (the other buttons are off
+while it is ticked). It adds `this_run = "allow"` (or `"deny"`) to the file, and every domain not
+listed gets that answer, each still added as a "this run" line. It covers everything in the
+machine, not just one program. Delete the line to be asked again; it is removed with the other
+"this run" lines.
 With no answer, the connection is refused and a 5-minute deny is added, marked `# no answer`.
-Edit that line to decide the name for good.
+Edit that line to decide the domain for good.
 
 On a desktop the question also opens in a small window, and answering in either place closes
 it. The window needs GTK 4 for Python (`python3-gi` and GTK 4's introspection data); without
@@ -152,15 +170,15 @@ answer, so typing elsewhere can't answer by accident. `LAZARET_DIALOG=gtk` or `z
 one, `0` turns the window off. For window rules, the window's app id is `org.lazaret.Question`.
 
 Questions never appear in `attach` or `shell`, where the guest could print a fake one. With
-neither a terminal nor a window to ask in, names with no rule are refused.
+neither a terminal nor a window to ask in, domains with no rule are refused.
 
 - New machines start with `default = "ask"` and commented-out rules for common package sources
   and GitHub. A machine without the file gets the same at its next start.
 - Local and private addresses stay refused whatever the file says.
-- A TLS connection must ask the server for the name it was allowed for (the name in the TLS
-  ClientHello), so an allowed name can't be used to reach another site on the same servers.
+- A TLS connection must ask the server for the domain it was allowed for (the domain in the
+  TLS ClientHello), so an allowed domain can't be used to reach another site on the same servers.
 - A machine made inside another machine starts with `default = "allow"`: the outer machine's
-  gateway already decides each name.
+  gateway already decides each domain.
 - Plain TCP (ssh, databases) goes through the same gateway with a proxy command, and the same
   rules apply. For ssh, after `sudo apt install openssh-client netcat-openbsd`:
   `ssh -o ProxyCommand='nc -X connect -x 127.0.0.1:3128 %h %p' host`. Tools that can't use a
@@ -176,7 +194,7 @@ reference with examples.
 [maps.project]
 host = "~/code/project"
 guest = "~/project"     # in the guest, ~ is /home/user
-start = true            # sync at every start; otherwise: lazaret start work --map project
+start = true            # sync at every start; or: lazaret start my-first-machine --map project
 ```
 
 - At start, the host folder is copied into the guest; `attach` and `shell` wait until the copy
@@ -193,12 +211,13 @@ start = true            # sync at every start; otherwise: lazaret start work --m
 - **Protected paths** are files that make the host run code by themselves. By default these are
   `.git/config` and `.git/hooks` at any depth, and a `.git` that is a file or symlink: git runs
   hooks and settings from them, often just because an editor ran `git status`. Guest changes
-  to them are held (deletes pass: they run nothing). `lazaret held work` lists held changes,
-  `lazaret accept work` applies them and `lazaret drop work` throws them away. Set
-  `protect = [...]` per map to change the list, for example to add `".claude"`, `".mcp.json"`,
-  `".envrc"` or `".vscode"`. Not covered: a bare repository the guest creates in a subfolder
-  (`HEAD`, `objects/`, `config`). Whether git on the host uses its `config` depends on git's
-  `safe.bareRepository` setting; set it to `explicit` to be sure.
+  to them are held (deletes pass: they run nothing). `lazaret held my-first-machine` lists
+  held changes, `lazaret accept my-first-machine` applies them and
+  `lazaret drop my-first-machine` throws them away. Set `protect = [...]` per map to change the
+  list, for example to add `".claude"`, `".mcp.json"`, `".envrc"` or `".vscode"`. Not covered:
+  a bare repository the guest creates in a subfolder (`HEAD`, `objects/`, `config`). Whether
+  git on the host uses its `config` depends on git's `safe.bareRepository` setting; set it to
+  `explicit` to be sure.
 - Lazaret refuses to sync your whole home folder, its own folders, maps that overlap, a folder
   another running machine syncs, and a guest path that is not empty.
 
@@ -268,7 +287,7 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 | `crates/lazaret-sync` | Folder sync, the same engine on host and guest |
 | `crates/lazaret-gateway` | Host side of the guest's network (HTTP proxy) |
 | `scripts/` | Build tooling used by the `Makefile` |
-| `doc/` | The logo |
+| `doc/` | The logo and a screenshot |
 
 ## License
 

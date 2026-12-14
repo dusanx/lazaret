@@ -32,11 +32,15 @@ pub struct Rule {
     pub allow: bool,
     /// Seconds since the epoch; the rule is ignored from then on.
     pub until: Option<u64>,
+    /// An answer for this run: the line is removed when the machine stops or starts.
+    pub run: bool,
 }
 
 #[derive(Debug)]
 pub struct Rules {
     pub default: Default,
+    /// Allow or deny every name not listed, until the machine stops.
+    pub this_run: Option<bool>,
     pub hours: u64,
     pub hosts: BTreeMap<String, Rule>,
 }
@@ -66,6 +70,7 @@ pub fn parse(text: &str) -> Result<Rules, String> {
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
     let mut rules = Rules {
         default: Default::Ask,
+        this_run: None,
         hours: DEFAULT_HOURS,
         hosts: BTreeMap::new(),
     };
@@ -77,6 +82,13 @@ pub fn parse(text: &str) -> Result<Rules, String> {
                     Some("allow") => Default::Allow,
                     Some("deny") => Default::Deny,
                     _ => return Err("default must be \"ask\", \"allow\" or \"deny\"".into()),
+                }
+            }
+            "this_run" => {
+                rules.this_run = match value.as_str() {
+                    Some("allow") => Some(true),
+                    Some("deny") => Some(false),
+                    _ => return Err("this_run must be \"allow\" or \"deny\"".into()),
                 }
             }
             "hours" => {
@@ -91,18 +103,18 @@ pub fn parse(text: &str) -> Result<Rules, String> {
                 for (name, v) in hosts {
                     if v.is_table() {
                         return Err(format!(
-                            "hosts: quote names with dots, like \"{name}.com\" = \"allow\""
+                            "hosts: quote domains, like \"{name}.com\" = \"allow\""
                         ));
                     }
                     let rule = v.as_str().and_then(parse_rule).ok_or_else(|| {
                         format!(
                             "hosts: {name:?}: write \"allow\", \"deny\", or either with \
-                             \"until 2026-12-31 18:00 UTC\""
+                             \"until 2026-12-31 18:00 UTC\" or \"this run\""
                         )
                     })?;
                     let key = host_key(name).ok_or_else(|| {
                         format!(
-                            "hosts: {name:?} is not a host name, \"*.\" and a host name, \
+                            "hosts: {name:?} is not a domain, \"*.\" and a domain, \
                              or an IP address"
                         )
                     })?;
@@ -118,21 +130,26 @@ pub fn parse(text: &str) -> Result<Rules, String> {
 }
 
 fn parse_rule(s: &str) -> Option<Rule> {
-    let (word, until) = match s.split_once(" until ") {
-        Some((w, t)) => (w, Some(parse_utc(t)?)),
-        None => (s, None),
+    let (word, run) = match s.strip_suffix(" this run") {
+        Some(w) => (w, true),
+        None => (s, false),
+    };
+    let (word, until) = match word.split_once(" until ") {
+        Some((w, t)) if !run => (w, Some(parse_utc(t)?)),
+        _ => (word, None),
     };
     let allow = match word {
         "allow" => true,
         "deny" => false,
         _ => return None,
     };
-    Some(Rule { allow, until })
+    Some(Rule { allow, until, run })
 }
 
 fn rule_text(rule: Rule) -> String {
     let word = if rule.allow { "allow" } else { "deny" };
     match rule.until {
+        _ if rule.run => format!("{word} this run"),
         Some(t) => format!("{word} until {}", format_utc(t)),
         None => word.to_string(),
     }
@@ -293,11 +310,77 @@ pub fn set_in_text(
     Ok(new)
 }
 
-/// A line holding one `"name" = "value"` entry, with the name normalized.
-fn one_entry(line: &str) -> Option<(String, String)> {
+/// The file's text without its "this run" lines and `this_run`, or None if it has none.
+pub fn without_run(text: &str) -> Option<String> {
+    strip_run(text, true)
+}
+
+/// Removes `this_run`, and with `hosts` the "this run" lines too.
+fn strip_run(text: &str, hosts: bool) -> Option<String> {
+    let mut in_hosts = false;
+    let mut top = true;
+    let mut removed = false;
+    let mut out = String::new();
+    for l in text.split_inclusive('\n') {
+        let t = l.trim();
+        if t.starts_with('[') {
+            in_hosts = t.starts_with("[hosts]");
+            top = false;
+        } else if top && entry(l).is_some_and(|(k, _)| k == "this_run") {
+            removed = true;
+            continue;
+        } else if hosts
+            && in_hosts
+            && let Some((_, value)) = one_entry(l)
+            && parse_rule(&value).is_some_and(|r| r.run)
+        {
+            removed = true;
+            continue;
+        }
+        out.push_str(l);
+    }
+    removed.then_some(out)
+}
+
+/// The file's text with `this_run` set, on the line after `default` (or first).
+pub fn set_this_run(text: &str, allow: bool) -> Result<String, String> {
+    let word = if allow { "allow" } else { "deny" };
+    let line =
+        format!("this_run = \"{word}\"  # every domain not listed, until the machine stops\n");
+    let base = strip_run(text, false).unwrap_or_else(|| text.to_string());
+    let mut out = String::new();
+    let mut top = true;
+    let mut placed = false;
+    for l in base.split_inclusive('\n') {
+        top &= !l.trim().starts_with('[');
+        out.push_str(l);
+        if top && !placed && entry(l).is_some_and(|(k, _)| k == "default") {
+            if !l.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&line);
+            placed = true;
+        }
+    }
+    let new = if placed { out } else { format!("{line}{base}") };
+    let rules = parse(&new).map_err(|e| format!("the result would not parse ({e})"))?;
+    if rules.this_run != Some(allow) {
+        return Err("could not place this_run; add it by hand".into());
+    }
+    Ok(new)
+}
+
+/// A line holding one `key = "value"` entry.
+fn entry(line: &str) -> Option<(String, String)> {
     let table: toml::Table = line.parse().ok()?;
     let (k, v) = table.iter().next().filter(|_| table.len() == 1)?;
-    Some((host_key(k)?, v.as_str()?.to_string()))
+    Some((k.clone(), v.as_str()?.to_string()))
+}
+
+/// A line holding one `"name" = "value"` entry, with the name normalized.
+fn one_entry(line: &str) -> Option<(String, String)> {
+    let (k, v) = entry(line)?;
+    Some((host_key(&k)?, v))
 }
 
 /// The text a new firewall.toml starts with.
@@ -308,18 +391,21 @@ pub fn template(default: Default) -> String {
         Default::Deny => "deny",
     };
     format!(
-        r#"# Which names the guest may reach. Changes apply to new connections at once, also while
+        r#"# Which domains the guest may reach. Changes apply to new connections at once, also while
 # the machine runs. Local and private addresses are always refused.
 
-# Names with no rule: "ask" (in the 'lazaret start' terminal or a window), "allow" or "deny".
+# Domains with no rule: "ask" (in the 'lazaret start' terminal or a window), "allow" or "deny".
 default = "{default}"
 # How long a 12-hour answer lasts ("a" or "d" when asked).
 hours = 12
 
-# "github.com" is that name only; "*.github.com" is every name under it, not github.com
+# "github.com" is that domain only; "*.github.com" is every domain under it, not github.com
 # itself. The most specific rule wins. Values: "allow", "deny", or either with
-# "until 2026-12-31 18:00 UTC". Answers to questions are added here; a question with no
-# answer adds a deny for 5 minutes, marked with # no answer: change it to settle the name.
+# "until 2026-12-31 18:00 UTC" or "this run" (removed when the machine stops). Answers to
+# questions are added here; a question with no answer adds a deny for 5 minutes, marked
+# with # no answer: change it to decide the domain for good. The question window can also
+# add a this_run line after default: it allows or denies every domain not listed, until
+# the machine stops.
 [hosts]
 # Debian packages (apt):
 # "deb.debian.org" = "allow"
@@ -362,6 +448,8 @@ pub enum Span {
 pub struct Answer {
     pub allow: bool,
     pub span: Span,
+    /// The same for every name not listed, until the machine stops (Span::Run only).
+    pub all: bool,
 }
 
 impl Answer {
@@ -376,7 +464,11 @@ impl Answer {
             b'R' => (false, Span::Run),
             _ => return None,
         };
-        Some(Answer { allow, span })
+        Some(Answer {
+            allow,
+            span,
+            all: false,
+        })
     }
 }
 
@@ -394,18 +486,27 @@ struct State {
     rules: Rules,
     /// The file's modification time and size when last read.
     seen: Option<(SystemTime, u64)>,
-    /// Answers for this run only.
+    /// Answers for this run that could not be written to the file.
     run: HashMap<String, bool>,
     /// Open questions, oldest first, with when each was shown: only the first one is.
     questions: Vec<(String, Option<Instant>)>,
 }
 
 impl Firewall {
-    /// Reads `path`; fails if it is missing or broken.
+    /// Reads `path`, first removing "this run" lines a run left; fails if it is missing or
+    /// broken.
     pub fn open(path: PathBuf, interactive: bool) -> Result<Firewall, String> {
-        let seen = stamp(&path);
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let rules = parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let rules = match without_run(&text) {
+            Some(new) => {
+                replace(&path, &new).map_err(|e| format!("{}: {e}", path.display()))?;
+                text = new;
+                parse(&text).map_err(|e| format!("{}: {e}", path.display()))?
+            }
+            None => rules,
+        };
+        let seen = stamp(&path);
         Ok(Firewall {
             path,
             interactive,
@@ -424,7 +525,7 @@ impl Firewall {
     pub fn check(&self, host: &str) -> Verdict {
         let mut st = self.lock();
         self.reload(&mut st);
-        if let Some(v) = decided(&st, host) {
+        if let Some(v) = self.settle(&mut st, host) {
             return v;
         }
         if !self.interactive {
@@ -452,7 +553,7 @@ impl Firewall {
                 .wait_timeout(st, left.min(Duration::from_secs(1)))
                 .map_or_else(|e| e.into_inner().0, |r| r.0);
             self.reload(&mut st);
-            if let Some(v) = decided(&st, host) {
+            if let Some(v) = self.settle(&mut st, host) {
                 self.drop_question(&mut st, host);
                 return v;
             }
@@ -463,6 +564,7 @@ impl Firewall {
             let rule = Rule {
                 allow: false,
                 until: Some((now() + NO_ANSWER).div_ceil(60) * 60),
+                run: false,
             };
             st.rules.hosts.insert(host.to_string(), rule);
             match self.write_rule(host, rule, Some(NO_ANSWER_NOTE)) {
@@ -505,40 +607,45 @@ impl Firewall {
     pub fn answer(&self, host: &str, answer: Answer) -> String {
         let mut st = self.lock();
         let word = if answer.allow { "allowed" } else { "denied" };
-        let rule = match answer.span {
-            Span::Run => {
-                st.run.insert(host.to_string(), answer.allow);
-                None
-            }
-            Span::Hours => Some(Rule {
-                allow: answer.allow,
-                // Whole minutes, as the file shows them.
-                until: Some((now() + st.rules.hours * 3600) / 60 * 60),
-            }),
-            Span::Always => Some(Rule {
-                allow: answer.allow,
-                until: None,
-            }),
+        let rule = Rule {
+            allow: answer.allow,
+            // Whole minutes, as the file shows them.
+            until: (answer.span == Span::Hours).then(|| (now() + st.rules.hours * 3600) / 60 * 60),
+            run: answer.span == Span::Run,
         };
-        let kept = match rule {
-            None => format!("{word} {host} until the machine stops"),
-            Some(rule) => {
-                st.rules.hosts.insert(host.to_string(), rule);
-                let how = match rule.until {
-                    Some(t) => format!("until {}", format_utc(t)),
-                    None => "always".into(),
-                };
-                match self.write_rule(host, rule, None) {
+        st.rules.hosts.insert(host.to_string(), rule);
+        let how = match (answer.span, rule.until) {
+            (Span::Run, _) => "for this run".to_string(),
+            (_, Some(t)) => format!("until {}", format_utc(t)),
+            _ => "always".into(),
+        };
+        let kept = match self.write_rule(host, rule, None) {
+            Ok(()) if answer.all && answer.span == Span::Run => {
+                st.rules.this_run = Some(answer.allow);
+                let every = if answer.allow { "allowed" } else { "denied" };
+                match self.write_this_run(answer.allow) {
                     Ok(()) => {
                         st.seen = stamp(&self.path);
-                        format!("{word} {host} {how} (firewall.toml)")
+                        format!(
+                            "{word} {host}, and every domain not listed is {every} until the \
+                             machine stops (this_run in firewall.toml; delete it to end this)"
+                        )
                     }
                     Err(e) => {
-                        // Still holds for this run, even if the file is reread.
-                        st.run.insert(host.to_string(), answer.allow);
-                        format!("{word} {host} for this run only; firewall.toml: {e}")
+                        st.rules.this_run = None;
+                        st.seen = stamp(&self.path);
+                        format!("{word} {host} {how} (firewall.toml); this_run: {e}")
                     }
                 }
+            }
+            Ok(()) => {
+                st.seen = stamp(&self.path);
+                format!("{word} {host} {how} (firewall.toml)")
+            }
+            Err(e) => {
+                // Still holds for this run, even if the file is reread.
+                st.run.insert(host.to_string(), answer.allow);
+                format!("{word} {host} for this run only; firewall.toml: {e}")
             }
         };
         self.drop_question(&mut st, host);
@@ -560,13 +667,48 @@ impl Firewall {
         self.changed.notify_all();
     }
 
+    /// Removes the "this run" lines, for when the machine stops.
+    pub fn end_run(&self) {
+        let mut st = self.lock();
+        let Ok(text) = fs::read_to_string(&self.path) else {
+            return;
+        };
+        if let Some(new) = without_run(&text) {
+            match replace(&self.path, &new) {
+                Ok(()) => st.seen = None,
+                Err(e) => crate::log(&format!("firewall.toml: {e}; the next start cleans it")),
+            }
+        }
+    }
+
+    fn write_this_run(&self, allow: bool) -> Result<(), String> {
+        let text = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
+        replace(&self.path, &set_this_run(&text, allow)?)
+    }
+
+    /// Like decided(), and a name settled by `this_run` gets its own "this run" line.
+    fn settle(&self, st: &mut State, host: &str) -> Option<Verdict> {
+        let verdict = decided(st, host)?;
+        if st.rules.rule_for(host, now()).is_none()
+            && !st.run.contains_key(host)
+            && let Some(allow) = st.rules.this_run
+        {
+            let rule = Rule {
+                allow,
+                until: None,
+                run: true,
+            };
+            st.rules.hosts.insert(host.to_string(), rule);
+            if self.write_rule(host, rule, None).is_ok() {
+                st.seen = stamp(&self.path);
+            }
+        }
+        Some(verdict)
+    }
+
     fn write_rule(&self, host: &str, rule: Rule, note: Option<&str>) -> Result<(), String> {
         let text = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
-        let new = set_in_text(&text, host, rule, note, now())?;
-        let tmp = self.path.with_extension("toml.new");
-        fs::write(&tmp, new)
-            .and_then(|()| fs::rename(&tmp, &self.path))
-            .map_err(|e| e.to_string())
+        replace(&self.path, &set_in_text(&text, host, rule, note, now())?)
     }
 
     /// Rereads the file if it changed; a broken file keeps the rules in force.
@@ -597,19 +739,32 @@ impl Firewall {
     }
 }
 
-/// The verdict for `host` from the rules, this run's answers, or `default`; None means ask.
+/// Writes a file through a temporary one, so readers never see half of it.
+fn replace(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("toml.new");
+    fs::write(&tmp, text)
+        .and_then(|()| fs::rename(&tmp, path))
+        .map_err(|e| e.to_string())
+}
+
+/// The verdict for `host` from the rules, unwritten answers, or `default`; None means ask.
 fn decided(st: &State, host: &str) -> Option<Verdict> {
     let deny = |why: &str| Some(Verdict::Deny(why.to_string()));
     if let Some(rule) = st.rules.rule_for(host, now()) {
-        return if rule.allow {
-            Some(Verdict::Allow)
-        } else {
-            deny("denied in firewall.toml")
+        return match (rule.allow, rule.run) {
+            (true, _) => Some(Verdict::Allow),
+            (false, true) => deny("denied for this run (firewall.toml)"),
+            (false, false) => deny("denied in firewall.toml"),
         };
     }
     match st.run.get(host) {
         Some(true) => return Some(Verdict::Allow),
         Some(false) => return deny("denied for this run"),
+        None => {}
+    }
+    match st.rules.this_run {
+        Some(true) => return Some(Verdict::Allow),
+        Some(false) => return deny("denied for this run (this_run in firewall.toml)"),
         None => {}
     }
     match st.rules.default {
@@ -730,6 +885,7 @@ mod tests {
         let allow = Rule {
             allow: true,
             until: None,
+            run: false,
         };
         let new = set_in_text(&text, "deb.debian.org", allow, None, 0).unwrap();
         assert!(new.starts_with(&text));
@@ -738,6 +894,7 @@ mod tests {
         let deny = Rule {
             allow: false,
             until: Some(100 * 86400),
+            run: false,
         };
         let again = set_in_text(&new, "deb.debian.org", deny, None, 0).unwrap();
         assert!(again.ends_with("\"deb.debian.org\" = \"deny until 1970-04-11 00:00 UTC\"\n"));
@@ -816,17 +973,35 @@ mod tests {
         let text = fs::read_to_string(&p).unwrap();
         assert!(text.ends_with("\"deb.debian.org\" = \"allow\"\n"));
 
-        // For this run: kept in memory only.
+        // For this run: a line too, removed when the run ends.
         let fw2 = Arc::clone(&fw);
         let w = std::thread::spawn(move || fw2.check("x.com"));
         while fw.questions().is_empty() {
             std::thread::sleep(Duration::from_millis(10));
         }
         let said = fw.answer("x.com", Answer::from_key(b'R').unwrap());
-        assert_eq!(said, "denied x.com until the machine stops");
+        assert_eq!(said, "denied x.com for this run (firewall.toml)");
         assert!(matches!(w.join().unwrap(), Verdict::Deny(_)));
         assert!(matches!(fw.check("x.com"), Verdict::Deny(w) if w.contains("this run")));
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            format!("{text}\"x.com\" = \"deny this run\"\n")
+        );
+        fw.end_run();
         assert_eq!(fs::read_to_string(&p).unwrap(), text);
+        // Gone from the rules too: asked again.
+        let fw2 = Arc::clone(&fw);
+        let w = std::thread::spawn(move || fw2.check("x.com"));
+        while fw.questions().is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fw.answer("x.com", Answer::from_key(b'r').unwrap());
+        assert_eq!(w.join().unwrap(), Verdict::Allow);
+        assert!(
+            fs::read_to_string(&p)
+                .unwrap()
+                .contains("\"x.com\" = \"allow this run\"")
+        );
 
         // For 12 hours: written with its end time.
         let fw2 = Arc::clone(&fw);
@@ -849,6 +1024,112 @@ mod tests {
         }
         fs::write(&p, format!("{text}\"y.com\" = \"allow\"\n")).unwrap();
         assert_eq!(w.join().unwrap(), Verdict::Allow);
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn run_lines_go_at_the_next_start() {
+        let text = "default = \"ask\"\n[hosts]\n\"a.com\" = \"allow this run\"\n\"b.com\" = \"deny\"\n\"c.com\" = \"deny this run\"  # x\n";
+        let r = parse(text).unwrap();
+        assert!(r.hosts["a.com"].run && r.hosts["a.com"].allow);
+        assert!(r.hosts["c.com"].run && !r.hosts["c.com"].allow);
+        assert!(
+            parse("[hosts]\n\"a.com\" = \"allow this run until 2026-12-31 18:00 UTC\"").is_err()
+        );
+        assert!(
+            parse("[hosts]\n\"a.com\" = \"allow until 2026-12-31 18:00 UTC this run\"").is_err()
+        );
+        // Left by a run that never cleaned up: the next one does.
+        let p = scratch(text);
+        let fw = Firewall::open(p.clone(), false).unwrap();
+        let clean = "default = \"ask\"\n[hosts]\n\"b.com\" = \"deny\"\n";
+        assert_eq!(fs::read_to_string(&p).unwrap(), clean);
+        assert!(matches!(fw.check("a.com"), Verdict::Deny(w) if w.contains("no terminal")));
+        assert_eq!(without_run(clean), None);
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn this_run_setting() {
+        let text = template(Default::Ask);
+        let new = set_this_run(&text, true).unwrap();
+        assert!(new.contains(
+            "default = \"ask\"\nthis_run = \"allow\"  # every domain not listed, until the machine stops\n"
+        ));
+        // Set again: replaced, not added twice.
+        let again = set_this_run(&new, false).unwrap();
+        assert_eq!(again.matches("this_run =").count(), 1);
+        assert_eq!(parse(&again).unwrap().this_run, Some(false));
+        // Host lines stay; cleanup takes both.
+        let with_line = format!("{again}\"a.com\" = \"allow this run\"\n");
+        assert_eq!(
+            set_this_run(&with_line, true)
+                .unwrap()
+                .matches("allow this run")
+                .count(),
+            1
+        );
+        assert_eq!(without_run(&with_line).unwrap(), text);
+        // No default line: it goes first.
+        assert_eq!(
+            set_this_run("[hosts]\n", true).unwrap(),
+            "this_run = \"allow\"  # every domain not listed, until the machine stops\n[hosts]\n"
+        );
+        assert!(parse("this_run = \"maybe\"").is_err());
+    }
+
+    #[test]
+    fn one_answer_for_every_new_name() {
+        let p = scratch(&template(Default::Ask));
+        let fw = Arc::new(Firewall::open(p.clone(), true).unwrap());
+        let waiters: Vec<_> = ["first.com", "second.com"]
+            .into_iter()
+            .map(|h| {
+                let fw = Arc::clone(&fw);
+                std::thread::spawn(move || fw.check(h))
+            })
+            .collect();
+        while fw.questions().len() < 2 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let first = fw.questions()[0].clone();
+        let all = Answer {
+            all: true,
+            ..Answer::from_key(b'r').unwrap()
+        };
+        let said = fw.answer(&first, all);
+        assert!(
+            said.contains("every domain not listed is allowed"),
+            "{said}"
+        );
+        // The waiting question is settled too, and new names are not asked.
+        for w in waiters {
+            assert_eq!(w.join().unwrap(), Verdict::Allow);
+        }
+        assert_eq!(fw.check("third.com"), Verdict::Allow);
+        assert!(fw.questions().is_empty());
+        let text = fs::read_to_string(&p).unwrap();
+        assert!(text.contains("this_run = \"allow\""));
+        for h in ["first.com", "second.com", "third.com"] {
+            assert!(
+                text.contains(&format!("\"{h}\" = \"allow this run\"")),
+                "{h}"
+            );
+        }
+        // Your own lines still win.
+        fs::write(&p, format!("{text}\"bad.com\" = \"deny\"\n")).unwrap();
+        assert!(matches!(fw.check("bad.com"), Verdict::Deny(_)));
+        // The end of the run takes it all away.
+        fw.end_run();
+        let text = fs::read_to_string(&p).unwrap();
+        assert!(!text.contains("this_run =") && !text.contains("allow this run\""));
+        let fw2 = Arc::clone(&fw);
+        let w = std::thread::spawn(move || fw2.check("fourth.com"));
+        while fw.questions().is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fw.answer("fourth.com", Answer::from_key(b'R').unwrap());
+        assert!(matches!(w.join().unwrap(), Verdict::Deny(_)));
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 

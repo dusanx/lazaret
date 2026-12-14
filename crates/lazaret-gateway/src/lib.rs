@@ -46,7 +46,7 @@ pub fn serve(vsock_socket: &Path, firewall: Arc<Firewall>) -> Result<(), String>
     let upstream = Path::new(GUEST_MARKER).exists().then_some(GUEST_PROXY);
     match upstream {
         Some(_) => log("inside a Lazaret machine: connections go through its own gateway"),
-        None => log("firewall.toml decides names; local and private addresses refused"),
+        None => log("firewall.toml decides domains; local and private addresses refused"),
     }
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
@@ -177,7 +177,7 @@ type Refusal = (u16, &'static str, String);
 fn open(host: &str, port: u16) -> Result<(TcpStream, SocketAddr), Refusal> {
     let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
-        .map_err(|_| (502, "Bad Gateway", "name does not resolve".to_string()))?
+        .map_err(|_| (502, "Bad Gateway", "domain does not resolve".to_string()))?
         .collect();
     let public: Vec<SocketAddr> = addrs
         .into_iter()
@@ -330,12 +330,12 @@ fn check_tls(guest: &mut UnixStream, buf: &mut Vec<u8>, name: &str) -> Result<()
             Some(Hello::Name(Some(n))) if n == name => return Ok(()),
             Some(Hello::Name(Some(n))) => {
                 return Err(format!(
-                    "TLS asked for another name: {}",
+                    "TLS asked for another domain: {}",
                     escape(n.as_bytes())
                 ));
             }
             Some(Hello::Name(None)) if name.parse::<IpAddr>().is_ok() => return Ok(()),
-            Some(Hello::Name(None)) => return Err("TLS without a server name".into()),
+            Some(Hello::Name(None)) => return Err("TLS without a domain (no SNI)".into()),
             Some(Hello::Bad(why)) => return Err(why.into()),
         }
         if buf.len() > sni::MAX_HELLO + 1024 {

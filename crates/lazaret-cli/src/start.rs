@@ -69,7 +69,7 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
     }
     if m.ensure_firewall()? {
         say(&format!(
-            "Created {}: names it doesn't list are asked about.",
+            "Created {}: domains it doesn't list are asked about.",
             paths::tilde(&m.firewall_path())
         ));
     }
@@ -138,6 +138,7 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
         }
         if can_ask {
             let name = m.short_name();
+            let firewall = Arc::clone(&firewall);
             thread::spawn(move || crate::ask::serve(firewall, name, terminal, dialog));
         }
         let stop_requests = stop_signals()?;
@@ -186,7 +187,8 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
             spawned.map_err(|e| format!("start {}: {e}", runtime.hypervisor.display()))?;
         let _ = fs::write(rt.join("vm.pid"), format!("{}\n", child.id()));
 
-        match wait_ready(&mut child, &m.serial_log(), &stop_requests) {
+        let ready = wait_ready(&mut child, &m.serial_log(), &stop_requests);
+        let result = match ready {
             Ready::Yes => {
                 let ports = crate::forward::start(&socket, &config.ports);
                 banner(m, &active, &ports, terminal, asking);
@@ -244,7 +246,9 @@ pub fn run(m: &Machine, choice: MapChoice) -> Result<ExitCode, String> {
                     m.vmm_log().display()
                 ))
             }
-        }
+        };
+        firewall.end_run();
+        result
     })();
     let _ = fs::remove_file(m.swap_disk());
     if result.is_err() {
@@ -418,13 +422,14 @@ fn banner(
          \x20 {stop:<w$}power off (Ctrl-C here does the same)\n\
          \n\
          Network: through the gateway only (HTTP proxy in the guest). firewall.toml decides each\n\
-         name ('lazaret edit {arg} --firewall'); local and private addresses are always refused.\n\
+         domain ('lazaret edit {arg} --firewall'); local and private addresses are always refused.\n\
          Gateway lines below show each connection{}.",
         match (terminal, dialog) {
-            (true, Some(d)) => format!(", and questions about names it doesn't list (also in {d})"),
-            (true, None) => ", and questions about names it doesn't list".into(),
-            (false, Some(d)) => format!("; names it doesn't list are asked in {d}"),
-            (false, None) => "; names it doesn't list are denied (no terminal to ask in)".into(),
+            (true, Some(d)) =>
+                format!(", and questions about domains it doesn't list (also in {d})"),
+            (true, None) => ", and questions about domains it doesn't list".into(),
+            (false, Some(d)) => format!("; domains it doesn't list are asked in {d}"),
+            (false, None) => "; domains it doesn't list are denied (no terminal to ask in)".into(),
         }
     ));
     if !ports.is_empty() {

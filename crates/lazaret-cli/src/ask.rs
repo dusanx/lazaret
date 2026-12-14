@@ -34,7 +34,7 @@ pub enum Dialog {
 }
 
 const QUESTION_PY: &str = include_str!("question.py");
-/// doc/logo.svg at 112 pixels: GTK reads PNG itself, SVG needs librsvg.
+/// doc/logo.svg at 160 pixels: GTK reads PNG itself, SVG needs librsvg.
 const LOGO_PNG: &[u8] = include_bytes!("../../../doc/logo.png");
 
 impl Dialog {
@@ -150,16 +150,20 @@ impl Open {
         if let Some(mut stdout) = self.child.stdout.take() {
             let _ = stdout.read_to_string(&mut out);
         }
-        // The GTK window prints the key itself, zenity the button's label.
+        // The GTK window prints the key itself, with + for every new name; zenity the label.
         let out = out.trim();
-        let key = match out.as_bytes() {
-            [k] => Some(*k),
-            _ => buttons(self.hours)
-                .into_iter()
-                .find(|(label, _)| label == out)
-                .map(|(_, key)| key),
+        let (key, all) = match out.as_bytes() {
+            [k] => (Some(*k), false),
+            [k @ (b'r' | b'R'), b'+'] => (Some(*k), true),
+            _ => (
+                buttons(self.hours)
+                    .into_iter()
+                    .find(|(label, _)| label == out)
+                    .map(|(_, key)| key),
+                false,
+            ),
         };
-        Some(key.and_then(Answer::from_key))
+        Some(key.and_then(Answer::from_key).map(|a| Answer { all, ..a }))
     }
 }
 

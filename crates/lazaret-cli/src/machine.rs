@@ -25,7 +25,7 @@ pub struct Machine {
 pub struct Lock(pub File);
 
 impl Machine {
-    /// A name ("work"), or a path when it has a '/' or starts with '.' or '~'.
+    /// A name ("my-first-machine"), or a path when it has a '/' or starts with '.' or '~'.
     pub fn resolve(arg: &str) -> Result<Machine, String> {
         let is_path = arg.contains('/') || arg.starts_with('.') || arg.starts_with('~');
         let (dir, named) = if is_path {
@@ -439,21 +439,32 @@ fn show_firewall(m: &Machine) {
     match firewall::parse(&text) {
         Ok(rules) => {
             let now = firewall::now();
-            let live: Vec<bool> = rules
+            let live: Vec<_> = rules
                 .hosts
                 .values()
                 .filter(|r| r.until.is_none_or(|u| now < u))
-                .map(|r| r.allow)
                 .collect();
-            let allowed = live.iter().filter(|&&a| a).count();
+            let count = |allow: bool| {
+                let all = live.iter().filter(|r| r.allow == allow);
+                match all.clone().filter(|r| r.run).count() {
+                    0 => all.count().to_string(),
+                    run => format!("{} ({run} this run)", all.count()),
+                }
+            };
             let default = match rules.default {
                 Default::Ask => "ask about",
                 Default::Allow => "allow",
                 Default::Deny => "deny",
             };
+            let default = match rules.this_run {
+                Some(true) => "allow (this run)",
+                Some(false) => "deny (this run)",
+                None => default,
+            };
             out!(
-                "Firewall  {default} names not listed; {allowed} allowed, {} denied",
-                live.len() - allowed
+                "Firewall  {default} domains not listed; {} allowed, {} denied",
+                count(true),
+                count(false)
             );
         }
         Err(e) => out!("Firewall  firewall.toml: {}", firewall::one_line(&e)),
