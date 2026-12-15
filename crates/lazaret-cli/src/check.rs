@@ -1,0 +1,395 @@
+//! `lazaret check`: can this computer run machines, and build the base image?
+
+use std::fs;
+use std::io::IsTerminal;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use crate::{disk, paths};
+
+/// Free space wanted in the cache: downloads, the build environment, the base.
+const MIN_FREE_GB: u64 = 4;
+
+struct Report {
+    quiet: bool,
+    color: bool,
+    failed: usize,
+}
+
+impl Report {
+    fn paint(&self, code: &str, s: &str) -> String {
+        if self.color {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    fn heading(&self, s: &str) {
+        if !self.quiet {
+            out!("{}", self.paint("1", s));
+        }
+    }
+
+    fn ok(&self, s: &str) {
+        if !self.quiet {
+            out!("  {}    {s}", self.paint("32", "ok"));
+        }
+    }
+
+    fn fail(&mut self, s: &str, how: &[String]) {
+        out!("  {}  {s}", self.paint("31", "FAIL"));
+        for line in how {
+            out!("        {line}");
+        }
+        self.failed += 1;
+    }
+
+    fn check(&mut self, result: Result<String, (String, Vec<String>)>) {
+        match result {
+            Ok(s) => self.ok(&s),
+            Err((s, how)) => self.fail(&s, &how),
+        }
+    }
+}
+
+type Check = Result<String, (String, Vec<String>)>;
+
+/// Prints the checks; false if any failed.
+pub fn run(quiet: bool) -> bool {
+    let mut r = Report {
+        quiet,
+        color: std::io::stdout().is_terminal(),
+        failed: 0,
+    };
+    r.heading("To run machines");
+    r.check(platform());
+    r.check(kvm());
+    r.check(disk::find_mke2fs().map(|_| "mke2fs".into()).map_err(|_| {
+        (
+            "mke2fs not found (it creates the machines' disks)".into(),
+            vec![install_hint("e2fsprogs", "e2fsprogs", "e2fsprogs")],
+        )
+    }));
+    r.check(tool(
+        "curl",
+        "curl",
+        "it downloads the hypervisor, the kernel and the base",
+    ));
+    r.check(tool("gzip", "gzip", "it unpacks the downloaded base"));
+    r.check(free_space());
+    r.heading("\nTo build the base image");
+    for c in build_checks() {
+        r.check(c);
+    }
+    if r.failed == 0 {
+        let msg = if quiet {
+            "Host check passed"
+        } else {
+            "\nAll checks passed."
+        };
+        out!("{}", r.paint(if quiet { "1" } else { "32" }, msg));
+        true
+    } else {
+        out!(
+            "\n{} Fix them and run 'lazaret check' again.",
+            r.paint("31", &format!("{} check(s) failed.", r.failed))
+        );
+        false
+    }
+}
+
+fn build_checks() -> Vec<Check> {
+    let mut checks: Vec<Check> = [("bash", "bash"), ("tar", "tar"), ("sha256sum", "coreutils")]
+        .into_iter()
+        .map(|(t, package)| tool(t, package, "the base build scripts use it"))
+        .collect();
+    checks.extend([unshare(), uidmap(), subids()]);
+    if in_path("unshare").is_some() && unshare_maps_auto() {
+        checks.push(userns());
+    }
+    checks
+}
+
+/// Before building the base: the first problem, if any.
+pub fn ready_to_build() -> Result<(), String> {
+    match build_checks().into_iter().find_map(Result::err) {
+        None => Ok(()),
+        Some((why, _)) => Err(format!(
+            "this computer can't build the base image: {why}; 'lazaret check' shows how to fix it"
+        )),
+    }
+}
+
+fn platform() -> Check {
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    if os == "linux" && arch == "x86_64" {
+        Ok("Linux on x86_64".into())
+    } else {
+        Err((
+            format!("Linux on x86_64 is required (this is {os} on {arch})"),
+            vec!["macOS, Windows and arm64 are planned but not supported yet.".into()],
+        ))
+    }
+}
+
+fn kvm() -> Check {
+    let kvm = std::path::Path::new("/dev/kvm");
+    if !kvm.exists() {
+        return Err((
+            "/dev/kvm does not exist, so hardware virtualization is not available".into(),
+            vec![
+                "On a physical machine: enable virtualization (Intel VT-x or AMD-V/SVM) in the \
+                 BIOS/UEFI settings,"
+                    .into(),
+                "then check that the kvm_intel or kvm_amd module is loaded (lsmod | grep kvm)."
+                    .into(),
+                "Inside a VM: enable nested virtualization for that VM on its host.".into(),
+            ],
+        ));
+    }
+    if fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(kvm)
+        .is_err()
+    {
+        let group = output("stat", &["-c", "%G", "/dev/kvm"]).unwrap_or_else(|| "kvm".into());
+        return Err((
+            "/dev/kvm exists but your user cannot use it".into(),
+            vec![
+                "Add yourself to its group, then log out and back in:".into(),
+                format!("  sudo usermod -aG {group} {}", user()),
+            ],
+        ));
+    }
+    Ok("/dev/kvm is usable".into())
+}
+
+fn tool(name: &str, package: &str, why: &str) -> Check {
+    match in_path(name) {
+        Some(_) => Ok(name.into()),
+        None => Err((
+            format!("{name} not found ({why})"),
+            vec![install_hint(package, package, package)],
+        )),
+    }
+}
+
+fn free_space() -> Check {
+    let cache = paths::cache_dir().map_err(|e| (e, vec![]))?;
+    let unusable = |e: String| {
+        (
+            format!("cannot create or read {}: {e}", cache.display()),
+            vec!["Set LAZARET_CACHE to a writable directory.".into()],
+        )
+    };
+    fs::create_dir_all(&cache).map_err(|e| unusable(e.to_string()))?;
+    let st = rustix::fs::statvfs(&cache).map_err(|e| unusable(e.to_string()))?;
+    let free_gb = st.f_bavail * st.f_frsize / (1 << 30);
+    if free_gb < MIN_FREE_GB {
+        return Err((
+            format!(
+                "only {free_gb} GB free for {}; about {MIN_FREE_GB} GB is needed",
+                cache.display()
+            ),
+            vec!["Free some space, or set LAZARET_CACHE to a directory on a larger disk.".into()],
+        ));
+    }
+    Ok(format!("{free_gb} GB free in {}", cache.display()))
+}
+
+fn unshare_maps_auto() -> bool {
+    output("unshare", &["--help"]).is_some_and(|h| h.contains("--map-auto"))
+}
+
+fn unshare() -> Check {
+    if in_path("unshare").is_none() {
+        return Err((
+            "unshare not found (part of util-linux)".into(),
+            vec![install_hint("util-linux", "util-linux", "util-linux")],
+        ));
+    }
+    if !unshare_maps_auto() {
+        let version = output("unshare", &["--version"])
+            .and_then(|v| v.split_whitespace().last().map(String::from))
+            .unwrap_or_default();
+        return Err((
+            format!(
+                "unshare is too old: --map-auto needs util-linux 2.38 or newer (you have {version})"
+            ),
+            vec![
+                "Ubuntu 22.04 and other older releases ship 2.37. Use a newer distribution \
+                 release."
+                    .into(),
+            ],
+        ));
+    }
+    Ok("unshare supports --map-auto".into())
+}
+
+fn uidmap() -> Check {
+    if in_path("newuidmap").is_some() && in_path("newgidmap").is_some() {
+        Ok("newuidmap and newgidmap".into())
+    } else {
+        Err((
+            "newuidmap/newgidmap not found; they give rootless user namespaces a range of \
+             user ids"
+                .into(),
+            vec![install_hint("uidmap", "shadow-utils", "shadow")],
+        ))
+    }
+}
+
+/// A line for this user (by name or uid) with at least 65536 ids.
+fn has_range(text: &str, user: &str, uid: u32) -> bool {
+    text.lines().any(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        f.len() == 3
+            && (f[0] == user || f[0] == uid.to_string())
+            && f[2].trim().parse::<u64>().is_ok_and(|n| n >= 65536)
+    })
+}
+
+fn subids() -> Check {
+    let (user, uid) = (user(), rustix::process::getuid().as_raw());
+    let ok = |file| fs::read_to_string(file).is_ok_and(|t| has_range(&t, &user, uid));
+    if ok("/etc/subuid") && ok("/etc/subgid") {
+        Ok(format!(
+            "subordinate uid/gid ranges for {user} (65536 or more)"
+        ))
+    } else {
+        Err((
+            format!(
+                "no subordinate uid/gid range of at least 65536 for {user} in /etc/subuid and \
+                 /etc/subgid"
+            ),
+            vec![
+                "The rootless build needs them so packages can own files as different users. \
+                 Add one:"
+                    .into(),
+                format!(
+                    "  sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 {user}"
+                ),
+                "(pick another range if 100000-165535 is already used by someone else in those \
+                 files)"
+                    .into(),
+            ],
+        ))
+    }
+}
+
+/// The real test: a rootless user namespace with a full id range.
+fn userns() -> Check {
+    let map = output(
+        "unshare",
+        &[
+            "--map-root-user",
+            "--map-auto",
+            "--mount",
+            "--pid",
+            "--fork",
+            "cat",
+            "/proc/self/uid_map",
+        ],
+    );
+    if map.is_some_and(|m| m.lines().count() >= 2) {
+        return Ok("rootless user namespaces work".into());
+    }
+    let sysctl = |p: &str| fs::read_to_string(p).map(|s| s.trim().to_string()).ok();
+    let (why, how): (&str, Vec<String>) =
+        if sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref() == Some("1")
+        {
+            (
+                "rootless user namespaces are blocked by AppArmor (Ubuntu 24.04 and newer do this \
+             by default)",
+                vec![
+                    "Quick fix, until the next reboot (this allows any program to create user \
+                 namespaces):"
+                        .into(),
+                    "  sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0".into(),
+                    "To keep it: echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee \
+                 /etc/sysctl.d/60-userns.conf"
+                        .into(),
+                    "Narrower alternative: an AppArmor profile that allows 'userns' only for \
+                 /usr/bin/unshare."
+                        .into(),
+                ],
+            )
+        } else if sysctl("/proc/sys/kernel/unprivileged_userns_clone").as_deref() == Some("0") {
+            (
+                "rootless user namespaces are disabled (kernel.unprivileged_userns_clone=0)",
+                vec!["  sudo sysctl kernel.unprivileged_userns_clone=1".into()],
+            )
+        } else if sysctl("/proc/sys/user/max_user_namespaces").as_deref() == Some("0") {
+            (
+                "rootless user namespaces are disabled (user.max_user_namespaces=0)",
+                vec!["  sudo sysctl user.max_user_namespaces=15000".into()],
+            )
+        } else {
+            (
+                "creating a rootless user namespace failed; run this to see why:",
+                vec![
+                "  unshare --map-root-user --map-auto --mount --pid --fork true".into(),
+                "Common causes: no subordinate id range (see above), or newuidmap not installed \
+                 setuid root."
+                    .into(),
+            ],
+            )
+        };
+    Err((why.into(), how))
+}
+
+fn in_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// A program's stdout, if it ran and succeeded.
+fn output(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn user() -> String {
+    std::env::var("USER").unwrap_or_else(|_| rustix::process::getuid().as_raw().to_string())
+}
+
+/// An install command for the package with a tool, for the distribution family found.
+fn install_hint(debian: &str, fedora: &str, arch: &str) -> String {
+    if in_path("apt-get").is_some() {
+        format!("Install: sudo apt-get install {debian}")
+    } else if in_path("dnf").is_some() {
+        format!("Install: sudo dnf install {fedora}")
+    } else if in_path("pacman").is_some() {
+        format!("Install: sudo pacman -S {arch}")
+    } else {
+        format!(
+            "Install the package that provides it (Debian: {debian}, Fedora: {fedora}, Arch: \
+             {arch})."
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subordinate_ranges() {
+        let t = "root:100000:65536\nuser:165536:65536\n1001:300000:1000\n";
+        assert!(has_range(t, "user", 1000));
+        assert!(!has_range(t, "nobody", 0));
+        assert!(!has_range(t, "other", 1001));
+        assert!(has_range("1001:300000:65536\n", "other", 1001));
+    }
+}

@@ -4,7 +4,7 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 
-[ -f "$DEBIAN_ROOTFS" ] || die "missing $DEBIAN_ROOTFS; run 'make build'."
+[ -f "$DEBIAN_ROOTFS" ] || die "missing $DEBIAN_ROOTFS; run 'lazaret setup'."
 step "Creating the Debian build environment"
 remove_tree "$BUILDENV"
 mkdir -p "$BUILDENV"

@@ -1,0 +1,233 @@
+//! The pinned downloads (downloads.txt, compiled in): fetched with curl into the cache and
+//! used only when their sha256 matches.
+
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::paths;
+
+const LIST: &str = include_str!("downloads.txt");
+
+pub const HYPERVISOR: &str = "cloud-hypervisor-";
+pub const KERNEL: &str = "ch-vmlinux-";
+pub const DEBIAN_ROOTFS: &str = "debian-";
+/// The released base image, gzipped (from M16 on; until then there is no such line).
+pub const BASE: &str = "lazaret-base-";
+
+const REGISTRY: &str = "https://registry-1.docker.io/v2/";
+
+pub struct Download {
+    pub name: &'static str,
+    sha256: &'static str,
+    url: &'static str,
+}
+
+fn list() -> Vec<Download> {
+    LIST.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            assert!(f.len() == 3, "downloads.txt: bad line {l}");
+            Download {
+                name: f[0],
+                sha256: f[1],
+                url: f[2],
+            }
+        })
+        .collect()
+}
+
+/// The one download whose name starts with `prefix`, if listed.
+pub fn find(prefix: &str) -> Option<Download> {
+    let mut found = list().into_iter().filter(|d| d.name.starts_with(prefix));
+    let d = found.next();
+    assert!(
+        found.next().is_none(),
+        "downloads.txt: two entries for {prefix}"
+    );
+    d
+}
+
+pub fn pinned(prefix: &str) -> Download {
+    find(prefix).expect("downloads.txt: missing entry")
+}
+
+/// Puts the hypervisor and kernel in place only if one is missing.
+pub fn runtime_if_missing() -> Result<(), String> {
+    let dir = paths::cache_dir()?.join("runtime");
+    if ["cloud-hypervisor", "vmlinux"]
+        .iter()
+        .all(|f| dir.join(f).is_file())
+    {
+        return Ok(());
+    }
+    crate::start::say("first, the pinned hypervisor and kernel (lazaret setup)");
+    runtime()
+}
+
+/// The file in the cache, downloaded first if missing or not matching.
+pub fn fetch(d: &Download) -> Result<PathBuf, String> {
+    let dir = paths::cache_dir()?.join("downloads");
+    let path = dir.join(d.name);
+    if sha256_file(&path).is_ok_and(|s| s == d.sha256) {
+        return Ok(path);
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    crate::start::say(&format!("downloading {}", d.name));
+    let part = dir.join(format!("{}.part.{}", d.name, std::process::id()));
+    let mut curl = Command::new("curl");
+    curl.args(["-fL", "--retry", "3", "--progress-bar"]).args([
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+    ]);
+    if let Some(token) = registry_token(d.url)? {
+        // curl drops this header when the registry redirects to its storage.
+        curl.arg("-H").arg(format!("Authorization: Bearer {token}"));
+    }
+    let status = curl.arg("-o").arg(&part).arg(d.url).status();
+    let result = match status {
+        Err(e) => Err(format!("run curl: {e} (see 'lazaret check')")),
+        Ok(s) if !s.success() => Err(format!(
+            "download failed: {} (check your internet connection and try again)",
+            d.url
+        )),
+        Ok(_) => match sha256_file(&part) {
+            Ok(s) if s == d.sha256 => {
+                let mode = if d.name.starts_with(HYPERVISOR) {
+                    0o755
+                } else {
+                    0o644
+                };
+                fs::set_permissions(&part, fs::Permissions::from_mode(mode))
+                    .and_then(|()| fs::rename(&part, &path))
+                    .map_err(|e| format!("save {}: {e}", path.display()))
+            }
+            Ok(_) => Err(format!(
+                "{} does not match its pinned sha256; refusing to use it.\n  URL: {}\n  \
+                 A broken download or a changed upstream file. Try again; if it persists, \
+                 please report it.",
+                d.name, d.url
+            )),
+            Err(e) => Err(e),
+        },
+    };
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result.map(|()| path)
+}
+
+/// Docker Hub serves even public blobs only with a token, which anyone can get.
+fn registry_token(url: &str) -> Result<Option<String>, String> {
+    let Some(repo) = url
+        .strip_prefix(REGISTRY)
+        .and_then(|r| r.split_once("/blobs/"))
+        .map(|(repo, _)| repo)
+    else {
+        return Ok(None);
+    };
+    let out = Command::new("curl")
+        .args(["-fsS", "--retry", "3", "--proto", "=https"])
+        .arg(format!(
+            "https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repo}:pull"
+        ))
+        .output()
+        .map_err(|e| format!("run curl: {e} (see 'lazaret check')"))?;
+    let body = String::from_utf8_lossy(&out.stdout);
+    match token_from(&body) {
+        Some(t) if out.status.success() => Ok(Some(t.to_string())),
+        _ => Err(format!(
+            "download failed: no access token from auth.docker.io for {repo} (check your \
+             internet connection and try again)"
+        )),
+    }
+}
+
+fn token_from(json: &str) -> Option<&str> {
+    let rest = &json[json.find("\"token\"")? + 7..];
+    let rest = &rest[rest.find('"')? + 1..];
+    let t = &rest[..rest.find('"')?];
+    (!t.is_empty()).then_some(t)
+}
+
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    let fail = |e: std::io::Error| format!("read {}: {e}", path.display());
+    let mut f = fs::File::open(path).map_err(fail)?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).map_err(fail)?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    Ok(ctx
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// What machines need to run: the hypervisor and kernel, in runtime/.
+pub fn runtime() -> Result<(), String> {
+    let dir = paths::cache_dir()?.join("runtime");
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    for (prefix, name) in [(HYPERVISOR, "cloud-hypervisor"), (KERNEL, "vmlinux")] {
+        let src = fetch(&pinned(prefix))?;
+        let dst = dir.join(name);
+        let same = sha256_file(&dst).ok() == sha256_file(&src).ok();
+        if !same {
+            let tmp = dir.join(format!("{name}.{}", std::process::id()));
+            let _ = fs::remove_file(&tmp);
+            fs::hard_link(&src, &tmp)
+                .or_else(|_| fs::copy(&src, &tmp).map(|_| ()))
+                .and_then(|()| fs::rename(&tmp, &dst))
+                .map_err(|e| format!("put {} in place: {e}", dst.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list() {
+        for prefix in [HYPERVISOR, KERNEL, DEBIAN_ROOTFS] {
+            let d = pinned(prefix);
+            assert!(crate::cache::valid_hash(d.sha256), "{}", d.name);
+            assert!(d.url.starts_with("https://"), "{}", d.url);
+        }
+        assert_eq!(list().len(), 3);
+    }
+
+    #[test]
+    fn registry_tokens() {
+        assert_eq!(
+            token_from(r#"{"token": "abc.def", "access_token": "x"}"#),
+            Some("abc.def")
+        );
+        assert_eq!(token_from(r#"{"error": "no"}"#), None);
+        assert_eq!(registry_token("https://example.com/f").unwrap(), None);
+    }
+
+    #[test]
+    fn hashing() {
+        let p = std::env::temp_dir().join(format!("lazaret-sha-{}", std::process::id()));
+        fs::write(&p, b"abc").unwrap();
+        assert_eq!(
+            sha256_file(&p).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let _ = fs::remove_file(&p);
+    }
+}

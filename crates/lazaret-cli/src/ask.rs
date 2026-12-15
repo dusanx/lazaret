@@ -35,7 +35,7 @@ pub enum Dialog {
 
 const QUESTION_PY: &str = include_str!("question.py");
 /// doc/logo.svg at 160 pixels: GTK reads PNG itself, SVG needs librsvg.
-const LOGO_PNG: &[u8] = include_bytes!("../../../doc/logo.png");
+const LOGO_PNG: &[u8] = include_bytes!("logo.png");
 
 impl Dialog {
     pub fn name(&self) -> &'static str {

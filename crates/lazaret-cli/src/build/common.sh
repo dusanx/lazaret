@@ -1,5 +1,7 @@
 # shellcheck shell=bash disable=SC2034
-# Shared settings and helpers for the dev scripts. Source it, don't run it (so its variables look unused to shellcheck).
+# Shared settings and helpers for the base build scripts, which lazaret embeds and runs
+# (lazaret setup), and for the dev scripts in scripts/. Source it, don't run it (so its
+# variables look unused to shellcheck).
 #
 # Everything built or downloaded lives in $LAZARET_CACHE (default ~/.cache/lazaret),
 # outside the repository: the build environment holds files owned by mapped user ids,
@@ -7,25 +9,21 @@
 # The build environment is created on demand and removed after a successful build,
 # unless LAZARET_KEEP_BUILDENV=1.
 
-REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-SCRIPTS_DIR=$REPO_DIR/scripts
+SCRIPTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LAZARET_CACHE=${LAZARET_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lazaret}
 DOWNLOADS=$LAZARET_CACHE/downloads
 BUILDENV=$LAZARET_CACHE/buildenv
 OUT_DIR=$LAZARET_CACHE/out
-# What the lazaret command reads: runtime/ (hypervisor, kernel, initramfs) and bases/<sha256>.ext4.
+# What the lazaret command reads: runtime/ (hypervisor, kernel; it writes the initramfs itself)
+# and bases/<sha256>.ext4.
 RUNTIME_DIR=$LAZARET_CACHE/runtime
 BASES_DIR=$LAZARET_CACHE/bases
-CARGO_TARGET=${CARGO_TARGET_DIR:-$REPO_DIR/target}
 
-CH=$DOWNLOADS/cloud-hypervisor-v55.0-static
-KERNEL=$DOWNLOADS/ch-vmlinux-x86_64-v7.2.8-20261209
 DEBIAN_ROOTFS=$DOWNLOADS/debian-trixie-amd64-rootfs-20261123.tar.gz
 SNAPSHOT=20261123T000000Z
 SNAPSHOT_EPOCH=$(date -u -d 2026-11-23 +%s)
 
 BASE_IMG=$OUT_DIR/base.ext4
-INITRAMFS=$OUT_DIR/initramfs.cpio
 BASE_SUM=$OUT_DIR/base.sha256
 
 if [ -t 1 ]; then
@@ -55,7 +53,7 @@ in_buildenv() {
 
 ensure_buildenv() {
     if [ ! -f "$BUILDENV/.ready" ]; then
-        "$SCRIPTS_DIR/build-env.sh"
+        bash "$SCRIPTS_DIR/build-env.sh"
     fi
 }
 

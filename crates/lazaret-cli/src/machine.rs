@@ -248,7 +248,8 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
             paths::tilde(&m.dir)
         ));
     }
-    let base = cache::current_base()?;
+    crate::base::ensure()?;
+    let base = crate::base::wanted()?;
     let memory = opts.memory.unwrap_or_else(host::default_memory);
     let config = Config {
         cpus: opts.cpus.unwrap_or_else(host::default_cpus),
@@ -325,7 +326,8 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
 pub fn reset(m: &Machine) -> Result<(), String> {
     let config = m.load()?;
     let _lock = m.lock_stopped()?;
-    let base = cache::current_base()?;
+    crate::base::ensure()?;
+    let base = crate::base::wanted()?;
     disk::create_ext4(&m.system_disk(), config.disks.system.0, "lazaret-system")?;
     copy_base(m, &base)?;
     out!(
@@ -344,7 +346,8 @@ pub fn copy_base(m: &Machine, hash: &str) -> Result<(), String> {
     let src = cache::base_path(hash)?;
     if !src.is_file() {
         return Err(format!(
-            "base {} is not in the build cache ({}); run 'make build' in the lazaret repository",
+            "base {} is not in the cache ({}); 'lazaret reset' moves the machine to the \
+             current base, keeping /home",
             cache::short(hash),
             paths::tilde(&src)
         ));
@@ -424,9 +427,12 @@ pub fn status(m: &Machine) -> Result<(), String> {
         }
     }
     let base = m.base().unwrap_or_else(|e| format!("unknown ({e})"));
-    let base_state = match cache::current_base() {
-        Ok(current) if current == base => "current".to_string(),
-        Ok(_) => "older; 'lazaret reset' moves to the current one".to_string(),
+    let base_state = match crate::base::wanted() {
+        Ok(wanted) if wanted == base => "current".to_string(),
+        Ok(wanted) => format!(
+            "older; 'lazaret reset' moves to {}, keeping /home",
+            cache::short(&wanted)
+        ),
         Err(_) => "no current base built".to_string(),
     };
     let missing = if m.base_disk().is_file() {

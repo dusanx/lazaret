@@ -153,8 +153,10 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "lazaret-gateway",
+ "lazaret-init",
  "lazaret-proto",
  "lazaret-sync",
+ "ring",
  "rustix",
  "serde",
  "signal-hook",

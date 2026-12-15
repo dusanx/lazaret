@@ -10,14 +10,18 @@ macro_rules! out {
 
 mod ask;
 mod attach;
+mod base;
 mod cache;
+mod check;
 mod config;
 mod control;
 mod disk;
+mod downloads;
 mod filter;
 mod forward;
 mod host;
 mod hybrid_vsock;
+mod initramfs;
 mod machine;
 mod maps;
 mod paths;
@@ -26,6 +30,8 @@ mod start;
 mod sync;
 mod text;
 
+// Only for build.rs, which embeds init (see there).
+use lazaret_init as _;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -157,6 +163,18 @@ enum Cmd {
     },
     /// List machines
     List,
+    /// Get what machines need: the pinned hypervisor and kernel, and the base image
+    Setup {
+        /// Build the base image here even if there is one (to verify it, or to make your own)
+        #[arg(long)]
+        build: bool,
+    },
+    /// Check that this computer can run machines and build the base image
+    Check {
+        /// Print only problems, and one line when all is well
+        #[arg(long)]
+        quiet: bool,
+    },
     /// Discard a machine's system changes (installed packages); /home is kept
     Reset {
         #[arg(help = MACHINE_HELP)]
@@ -178,6 +196,14 @@ fn main() -> ExitCode {
 fn run(cmd: Cmd) -> Result<ExitCode, String> {
     let ok = |()| ExitCode::SUCCESS;
     match cmd {
+        Cmd::Setup { build } => downloads::runtime()
+            .and_then(|()| if build { base::build() } else { base::ensure() })
+            .map(ok),
+        Cmd::Check { quiet } => Ok(if check::run(quiet) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }),
         Cmd::Init {
             machine,
             cpus,

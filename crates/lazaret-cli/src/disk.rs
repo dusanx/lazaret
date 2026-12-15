@@ -141,7 +141,7 @@ pub fn find_mke2fs() -> Result<PathBuf, String> {
         .chain(["/usr/sbin".into(), "/sbin".into()])
         .map(|dir| dir.join("mke2fs"))
         .find(|p| p.is_file())
-        .ok_or_else(|| "mke2fs not found; install e2fsprogs (run 'make check')".into())
+        .ok_or_else(|| "mke2fs not found; install e2fsprogs (run 'lazaret check')".into())
 }
 
 #[cfg(test)]

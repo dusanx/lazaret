@@ -1,11 +1,12 @@
-//! What 'make build' puts in the cache: the files that run a VM, and the bases by hash.
+//! What 'lazaret setup' puts in the cache: the files that run a VM, and the bases by hash.
+//! The initramfs comes from this lazaret itself (initramfs.rs).
 
 use std::fs;
 use std::path::PathBuf;
 
-use crate::paths;
+use crate::{initramfs, paths};
 
-const BUILD_HINT: &str = "run 'make build' in the lazaret repository";
+const BUILD_HINT: &str = "run 'lazaret setup'";
 
 pub struct Runtime {
     pub hypervisor: PathBuf,
@@ -15,18 +16,19 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn find() -> Result<Runtime, String> {
+        crate::downloads::runtime_if_missing()?;
         let dir = paths::cache_dir()?.join("runtime");
-        let runtime = Runtime {
-            hypervisor: dir.join("cloud-hypervisor"),
-            kernel: dir.join("vmlinux"),
-            initramfs: dir.join("initramfs.cpio"),
-        };
-        for f in [&runtime.hypervisor, &runtime.kernel, &runtime.initramfs] {
+        let (hypervisor, kernel) = (dir.join("cloud-hypervisor"), dir.join("vmlinux"));
+        for f in [&hypervisor, &kernel] {
             if !f.is_file() {
-                return Err(format!("missing {}; {BUILD_HINT}", f.display()));
+                return Err(format!("missing {}; run 'lazaret setup'", f.display()));
             }
         }
-        Ok(runtime)
+        Ok(Runtime {
+            hypervisor,
+            kernel,
+            initramfs: initramfs::ensure(&dir)?,
+        })
     }
 }
 

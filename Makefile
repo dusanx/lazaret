@@ -1,28 +1,27 @@
-# Developer tooling: checks the host, builds the guest images and the lazaret command,
-# runs the tests. Machines are run with the lazaret command. Run 'make' to see the targets.
+# Developer tooling: builds the lazaret command (which gets or builds everything else itself)
+# and runs the tests. Machines are run with the lazaret command. Run 'make' to see the targets.
 
 SHELL := /bin/bash
 
 export LAZARET_CACHE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/lazaret
 CARGO_TARGET := $(or $(CARGO_TARGET_DIR),$(CURDIR)/target)
 
-DOWNLOADS_READY := $(LAZARET_CACHE)/downloads/.ready
-BASE := $(LAZARET_CACHE)/out/base.ext4
-INITRAMFS := $(LAZARET_CACHE)/out/initramfs.cpio
 CLI := $(CARGO_TARGET)/release/lazaret
-RUST_SOURCES := $(shell find crates -name '*.rs' -o -name Cargo.toml) Cargo.toml Cargo.lock rust-toolchain.toml
-# The build environment is created on demand by the scripts, so it is not a make target:
-# removing it after a build must not make the images look out of date.
-BUILDENV_INPUTS := scripts/build-env.sh scripts/common.sh $(DOWNLOADS_READY)
+# Every file in crates/: the command embeds scripts, the dialog and the pinned lists too.
+RUST_SOURCES := $(shell find crates -type f) Cargo.toml Cargo.lock rust-toolchain.toml
+
+# The pinned toolchain and the musl target come through rustup.
+RUST_CHECK := command -v rustup >/dev/null || { echo "rustup not found. The build needs the pinned Rust version and the x86_64-unknown-linux-musl target, which distribution Rust packages usually can't provide. Install rustup: https://rustup.rs (then open a new terminal)"; exit 1; }
 
 .DEFAULT_GOAL := help
-.PHONY: help check build test clean distclean artifacts
+.PHONY: help check build base test clean distclean
 
 help:
 	@echo "Lazaret (experimental). Targets:"
 	@echo
-	@echo "  make check      check that this machine can build and run Lazaret"
-	@echo "  make build      build the guest images and the lazaret command"
+	@echo "  make check      build the lazaret command, then check this machine (lazaret check)"
+	@echo "  make build      build the lazaret command, then get the pinned base (lazaret setup)"
+	@echo "  make base       build the base from the scripts here, even if it differs from the pin"
 	@echo "  make test       formatting, lints, unit tests, script checks"
 	@echo "  make clean      remove built images (keeps downloads, bases and machines)"
 	@echo "  make distclean  remove everything in $(LAZARET_CACHE) (machines are kept)"
@@ -32,29 +31,25 @@ help:
 	@echo "The build environment is removed after each build; LAZARET_KEEP_BUILDENV=1 keeps it."
 
 check:
-	@scripts/check-host.sh
+	@$(RUST_CHECK)
+	@$(MAKE) --no-print-directory --silent $(CLI)
+	@$(CLI) check
 
 build:
-	@scripts/check-host.sh --quiet
-	@$(MAKE) --no-print-directory --silent artifacts
-	@scripts/install-runtime.sh
-	@if [ "$${LAZARET_KEEP_BUILDENV:-}" != 1 ]; then scripts/clean.sh buildenv; fi
+	@$(RUST_CHECK)
+	@$(MAKE) --no-print-directory --silent $(CLI)
+	@$(CLI) check --quiet
+	@$(CLI) setup
 	@echo "Built. The lazaret command: $(CLI)"
 
-artifacts: $(BASE) $(INITRAMFS) $(CLI)
+# After changing the base scripts: put the sha256 it prints in base.sha256.
+base:
+	@$(RUST_CHECK)
+	@$(MAKE) --no-print-directory --silent $(CLI)
+	@LAZARET_UNPINNED_BASE=1 $(CLI) setup --build
 
 test:
 	@scripts/test.sh
-
-$(DOWNLOADS_READY): scripts/downloads.txt scripts/fetch.sh
-	@scripts/fetch.sh
-	@touch $@
-
-$(BASE): $(BUILDENV_INPUTS) scripts/build-base.sh scripts/guest/customize-base.sh
-	@scripts/build-base.sh
-
-$(INITRAMFS): $(BUILDENV_INPUTS) scripts/build-initramfs.sh $(RUST_SOURCES)
-	@scripts/build-initramfs.sh
 
 $(CLI): $(RUST_SOURCES)
 	@echo "==> Building the lazaret command"

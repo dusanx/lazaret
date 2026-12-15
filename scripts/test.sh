@@ -2,9 +2,9 @@
 # Runs the checks that CI would run: formatting, lints (host and guest target), unit tests,
 # and a syntax check of the scripts. VM boot tests are not included yet.
 set -euo pipefail
-source "$(dirname "$0")/common.sh"
+source "$(dirname "$0")/../crates/lazaret-cli/src/build/common.sh"
 
-cd "$REPO_DIR"
+cd "$(dirname "$0")/.."
 step "Formatting"
 cargo fmt --all --check
 step "Clippy (host)"
@@ -14,10 +14,11 @@ cargo clippy --locked --target x86_64-unknown-linux-musl -p lazaret-init -- -D w
 step "Unit tests"
 cargo test --locked --workspace --quiet
 step "Script syntax"
-for f in scripts/*.sh; do bash -n "$f"; done
-for f in scripts/guest/*.sh; do sh -n "$f"; done
+B=crates/lazaret-cli/src/build
+for f in scripts/*.sh $B/*.sh; do bash -n "$f"; done
+for f in $B/guest/*.sh; do sh -n "$f"; done
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/*.sh scripts/guest/*.sh
+    shellcheck -x -S warning scripts/*.sh $B/*.sh $B/guest/*.sh
 else
     info "shellcheck not installed; skipped"
 fi

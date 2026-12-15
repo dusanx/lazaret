@@ -76,24 +76,41 @@ is inspected.
 
 ## Try it
 
-You need Linux on x86_64 with KVM and a few common tools. `make check` tells you what is
-missing and how to fix it.
+You need Linux on x86_64 with KVM, and [rustup](https://rustup.rs) with Rust 1.100 or newer.
+
+Install with cargo:
+
+```
+rustup target add x86_64-unknown-linux-musl     # the guest's init is built for it
+cargo install --locked --git https://github.com/dusanx/lazaret lazaret-cli
+```
+
+Or build from a clone, if you'd rather read the source first or work on it:
 
 ```
 git clone https://github.com/dusanx/lazaret
 cd lazaret
-make check      # is this machine ready?
-make build      # downloads, builds the images and the lazaret command
+make build      # rustup gets the pinned toolchain and targets from rust-toolchain.toml
 ```
 
-The first build downloads about 100 MB of pinned, checksum-verified files and Debian packages
-and compiles the Rust code, which takes a few minutes. Later builds only redo what changed.
+`make build` prints where `lazaret` is; run it from there or put it on your PATH.
 
-The build ends by printing where the `lazaret` command is (`target/release/lazaret`). Link or
-copy it onto your PATH, then create a machine and start it:
+Either way, then run:
 
 ```
-lazaret init my-first-machine
+lazaret check                                   # is this computer ready? says how to fix it
+```
+
+Everything is in a single command, `lazaret`. On first use it downloads about 100 MB of pinned,
+checksum-verified files (the hypervisor, a kernel and a Debian rootfs) and builds the Debian base
+image, which takes a few minutes. The build is reproducible, and `lazaret` accepts the base only
+if its sha256 matches the one it carries. `lazaret setup` does this step on its own, if you'd
+rather get it out of the way first; `make build` runs it for you.
+
+Create a machine and start it:
+
+```
+lazaret init my-first-machine      # the first time, also gets the files and builds the base
 lazaret start my-first-machine     # runs in this terminal and shows the guest log; Ctrl-C stops it
 ```
 
@@ -105,7 +122,7 @@ lazaret shell my-first-machine     # plain shell
 lazaret stop my-first-machine      # power off
 ```
 
-`make` lists the build targets and `lazaret --help` the commands.
+`lazaret --help` lists the commands.
 
 ## Machines
 
@@ -290,36 +307,50 @@ On the host:
   (`serial.log`), and `held/` once folders are synced. It is a complete backup of the machine.
   Copy it while the machine is stopped, with a tool that keeps sparse files
   (`cp -a --sparse=always`, `rsync -aS`, `tar -S`), or the 32 GB disks become 32 GB files.
-- **Build files** (downloads, images, the hypervisor, kernel and init) live in
-  `~/.cache/lazaret`; set `LAZARET_CACHE` to move them. `make distclean` removes them.
-  Machines stay, but need `make build` again before they can start. The build
-  environment is removed after each build; set `LAZARET_KEEP_BUILDENV=1` to keep it while you
-  work on the code.
+- **Lazaret's files** (downloads, the base images, the hypervisor, kernel and initramfs) live
+  in `~/.cache/lazaret`; set `LAZARET_CACHE` to move them. Removing them is safe: machines
+  keep their own copy of their base, and `lazaret` gets the rest again when needed. The build
+  environment is removed after each base build; set `LAZARET_KEEP_BUILDENV=1` to keep it
+  while you work on the base scripts.
 - **Running machines** keep their sockets and folder locks in `$XDG_RUNTIME_DIR/lazaret`.
 
-## What the build needs and does
+## What lazaret needs and does
 
-- **On your machine:** `/dev/kvm` access, `bash`, `curl`, `make`, `mke2fs` (e2fsprogs),
-  `unshare` from util-linux 2.38 or newer, `newuidmap`/`newgidmap` with a subordinate uid/gid
-  range for your user, and [rustup](https://rustup.rs) (the pinned Rust toolchain installs
-  itself). No root needed.
-- **Downloads** (listed with their sha256 in [`scripts/downloads.txt`](scripts/downloads.txt)):
+- **To run machines:** `/dev/kvm` access, `curl`, `gzip` and `mke2fs` (e2fsprogs).
+- **To build the base image:** `bash`, `tar`, `sha256sum`, `unshare` from util-linux 2.38 or
+  newer, and `newuidmap`/`newgidmap` with a subordinate uid/gid range for your user. No root
+  needed. `lazaret check` tests all of this.
+- **To build `lazaret`:** [rustup](https://rustup.rs) and the `x86_64-unknown-linux-musl`
+  target. `lazaret-init`, which runs inside the guest, is built for it and embedded in
+  `lazaret`, so the two always match.
+- **Downloads** (listed with their sha256 in
+  [`crates/lazaret-cli/src/downloads.txt`](crates/lazaret-cli/src/downloads.txt)):
   Cloud Hypervisor, its prebuilt guest kernel, and the official Debian rootfs used as a build
   environment.
 - **Builds** the Debian base with Debian's own tools inside that build environment (a rootless
-  user namespace), from a pinned Debian snapshot. Nothing is installed on your system.
+  user namespace), from a pinned Debian snapshot, and checks it against the sha256 `lazaret`
+  carries. `lazaret setup --build` builds it again on request, to verify it. Nothing is
+  installed on your system.
 
 ## Known issues
 
-- **Ubuntu 24.04 and newer** block the rootless user namespaces the build uses. `make check`
+- **Ubuntu 24.04 and newer** block the rootless user namespaces the build uses. `lazaret check`
   detects this and shows the fix.
-- Image building (`scripts/`) is interim tooling behind `make` and may move into the `lazaret`
-  command later.
 
 ## Development
 
+From a clone (see [Try it](#try-it)), `make build` builds `lazaret` into `target/release/`
+(it uses the pinned toolchain), checks this computer and runs `lazaret setup`; `make check`
+builds it and runs `lazaret check`. `make` lists the targets.
+
 `make test` runs what CI would: formatting, clippy for the host and the guest target, unit
 tests, and checks of the scripts (with shellcheck, if installed).
+
+The base image is pinned: `lazaret` builds or downloads it, and accepts it only if its sha256
+matches `crates/lazaret-cli/src/build/base.sha256`. After changing the base scripts in
+`crates/lazaret-cli/src/build/`, `make base` builds the new base, accepts it and prints its
+sha256; put that hash in `base.sha256` and run `make build`. Until then, `lazaret` uses the new
+base only with `LAZARET_UNPINNED_BASE=1` set.
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
 
@@ -329,10 +360,10 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 | --- | --- |
 | `crates/lazaret-init` | PID 1 inside the guest (static musl binary) |
 | `crates/lazaret-proto` | Messages between host and guest |
-| `crates/lazaret-cli` | The `lazaret` command: machines, start, attach, output filter |
+| `crates/lazaret-cli` | The `lazaret` command: machines, start, attach, output filter; builds init into itself (`build.rs`) and embeds the base build scripts (`src/build/`) |
 | `crates/lazaret-sync` | Folder sync, the same engine on host and guest |
 | `crates/lazaret-gateway` | Host side of the guest's network (HTTP proxy) |
-| `scripts/` | Build tooling used by the `Makefile` |
+| `scripts/` | Developer tooling used by the `Makefile` (tests, cleaning) |
 | `doc/` | More documentation (credentials), the logo and a screenshot |
 
 ## License

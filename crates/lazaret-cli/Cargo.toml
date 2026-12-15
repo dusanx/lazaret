@@ -15,8 +15,12 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "wrap_help"] }
 lazaret-gateway.workspace = true
+# Built for musl and embedded by build.rs; the dependency only passes its source path.
+lazaret-init.workspace = true
 lazaret-proto.workspace = true
 lazaret-sync.workspace = true
+# sha256 of the downloads; already in the build through rustls.
+ring = { version = "0.17.14", default-features = false }
 rustix = { workspace = true, features = ["fs", "process", "termios"] }
 serde = { version = "1.0.230", features = ["derive"] }
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }

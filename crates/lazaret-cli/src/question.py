@@ -1,6 +1,6 @@
 # A firewall question as a GTK 4 window. lazaret runs it with python3 -I -c and these
 # arguments: machine, host, hours, seconds, and the logo PNG on stdin (run as a file from a
-# terminal, it reads doc/logo.png instead). It prints the answer key (a A r d D R; r+ or R+
+# terminal, it reads logo.png next to it instead). It prints the answer key (a A r d D R; r+ or R+
 # with the checkbox) and exits 0, or exits 1 when closed without an answer. lazaret ends it when the question is settled
 # elsewhere.
 import sys
@@ -16,7 +16,7 @@ logo = None if sys.stdin.isatty() else sys.stdin.buffer.read()
 if not logo and "__file__" in globals():
     try:
         import pathlib
-        logo = (pathlib.Path(__file__).parents[3] / "doc/logo.png").read_bytes()
+        logo = (pathlib.Path(__file__).parent / "logo.png").read_bytes()
     except OSError:
         pass
 # Clicks and keys count only after this, so typing elsewhere can't answer by accident.

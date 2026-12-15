@@ -20,7 +20,7 @@ fn xdg(var: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-/// Downloads, built images, runtime files and bases (what 'make build' produces).
+/// Downloads, built images, runtime files and bases (what 'lazaret setup' produces).
 pub fn cache_dir() -> Result<PathBuf, String> {
     if let Some(dir) = xdg("LAZARET_CACHE") {
         return Ok(dir);
