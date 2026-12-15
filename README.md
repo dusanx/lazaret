@@ -76,41 +76,26 @@ is inspected.
 
 ## Try it
 
-You need Linux on x86_64 with KVM, and [rustup](https://rustup.rs) with Rust 1.100 or newer.
-
-Install with cargo:
-
-```
-rustup target add x86_64-unknown-linux-musl     # the guest's init is built for it
-cargo install --locked --git https://github.com/dusanx/lazaret lazaret-cli
-```
-
-Or build from a clone, if you'd rather read the source first or work on it:
+You need Linux on x86_64 with KVM, git, make, and [rustup](https://rustup.rs) (rustup gets the
+pinned Rust version and the guest's target by itself).
 
 ```
 git clone https://github.com/dusanx/lazaret
 cd lazaret
-make build      # rustup gets the pinned toolchain and targets from rust-toolchain.toml
+make build
 ```
 
-`make build` prints where `lazaret` is; run it from there or put it on your PATH.
-
-Either way, then run:
-
-```
-lazaret check                                   # is this computer ready? says how to fix it
-```
-
-Everything is in a single command, `lazaret`. On first use it downloads about 100 MB of pinned,
-checksum-verified files (the hypervisor, a kernel and a Debian rootfs) and builds the Debian base
-image, which takes a few minutes. The build is reproducible, and `lazaret` accepts the base only
-if its sha256 matches the one it carries. `lazaret setup` does this step on its own, if you'd
-rather get it out of the way first; `make build` runs it for you.
+`make build` builds a single command, `lazaret`, and prints where it is; run it from there or
+put it on your PATH. First it checks this computer: `lazaret check` shows the details and how
+to fix anything missing. Then it downloads about 100 MB of pinned, checksum-verified files (the
+hypervisor, a kernel and a Debian rootfs) and builds the Debian base image, which takes a few
+minutes. The build is reproducible, and `lazaret` accepts the base only if its sha256 matches
+the one it carries. A `cargo install lazaret` from crates.io comes with the first release.
 
 Create a machine and start it:
 
 ```
-lazaret init my-first-machine      # the first time, also gets the files and builds the base
+lazaret init my-first-machine      # a new machine, with its own copy of the base
 lazaret start my-first-machine     # runs in this terminal and shows the guest log; Ctrl-C stops it
 ```
 
