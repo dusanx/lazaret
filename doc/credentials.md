@@ -9,8 +9,6 @@ With a credential binding, the guest never gets the token. It gets a placeholder
 gateway checks each request, puts the real token in, and passes it on to the one service the
 token belongs to. The token stays on your computer.
 
-This is new. It has been checked piece by piece, but not yet used every day.
-
 ## What it protects, and what it doesn't
 
 - It protects the token. Nothing in the guest can copy it out and use it elsewhere, or after
@@ -78,7 +76,10 @@ behind in the guest.
    Remote Control sessions, which is what a sandbox wants.
 2. Put it in `secrets.toml` (step 1 above) and `claude-code = "anthropic"` in the machine's
    `[credentials]`.
-3. Use a machine where `/login` never ran, or log the old sessions out first (see above).
+3. Use a machine where `/login` never ran, or log the old sessions out first (see above). Also
+   remove `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the guest (`~/.zshenv`,
+   `~/.bashrc` and the like): Claude Code prefers them to the placeholder, and the gateway
+   refuses a request that brings its own key, so every request would fail with 403.
 4. Start the machine and run `claude`. Its `/status` shows `Auth token: CLAUDE_CODE_OAUTH_TOKEN`
    and the base URL `http://127.0.0.1:3128/claude-code`.
 
@@ -127,10 +128,9 @@ For every service:
 - The token goes into one header only (for Claude Code, `Authorization: Bearer`), and only
   when the guest sent exactly the placeholder there. Another value there, or another
   credential header (`x-api-key`), means the guest brought its own key: refused.
-- The placeholder anywhere else (another header, the URL, the body) is refused. A service may
-  echo those back, which would hand the guest the real token.
-- Outside the endpoint nothing is replaced. The placeholder sent to any other site is just a
-  string.
+- Nothing else is replaced. The placeholder in the body (a pasted `lazaret start` log, say)
+  or sent to any other site is just text. In another header or the URL it is refused, since
+  no client puts it there unless it is probing.
 - The service's domain can't be reached directly while it is bound, whatever
   `firewall.toml` says. Otherwise the guest could talk to it with a key of its own.
 - Answers are asked for uncompressed, and the real token is removed from them as a backstop.

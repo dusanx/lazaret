@@ -1,7 +1,7 @@
 //! Credential endpoints. The guest sends plain HTTP to `/<name>/...` with a placeholder
 //! where the credential goes; the gateway checks the request, puts the real value in that
 //! one header, and sends it to the bound host over TLS. The real value never reaches the
-//! guest: the placeholder anywhere else is refused, and the value is removed from responses.
+//! guest: nothing else is replaced, and the value is removed from responses.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -237,9 +237,6 @@ fn serve(
     }
     let _reserved = Reserved(&bindings.buffered, length);
     let body = read_body(guest, first, length).map_err(|e| refuse(400, format!("{shown}: {e}")))?;
-    if contains(&body, b.placeholder.as_bytes()) {
-        return Err(refuse(403, format!("{shown}: placeholder in the body")));
-    }
     if let Some(why) = b.policy.check_body(&body) {
         return Err(refuse(403, format!("{shown}: {why}")));
     }
@@ -752,10 +749,6 @@ fn tokens(n: u64) -> String {
     }
 }
 
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
-}
-
 /// `hay` with every `from` replaced by `to`, and how many there were.
 fn replace_all(hay: &[u8], from: &[u8], to: &[u8]) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(hay.len());
@@ -867,6 +860,46 @@ mod tests {
         );
         assert_eq!(code("/v1/m", &[]), None);
         assert_eq!(code("/v1/files", &[]), Some(403));
+    }
+
+    #[test]
+    fn placeholder_in_the_body_is_just_text() {
+        use std::net::TcpListener;
+        let outer = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = outer.local_addr().unwrap().to_string();
+        let body = br#"{"text":"the guest gets lazaret-anthropic-placeholder"}"#;
+        let seen = std::thread::spawn(move || {
+            let (mut s, _) = outer.accept().unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0; 4096];
+            while !got.ends_with(b"}") {
+                let n = s.read(&mut buf).unwrap();
+                assert!(n > 0);
+                got.extend_from_slice(&buf[..n]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .unwrap();
+            got
+        });
+        let bindings = Bindings::new(vec![binding()], true, 0).unwrap();
+        let (mut guest, _other) = UnixStream::pair().unwrap();
+        let headers = h(&[
+            ("Authorization", "Bearer lazaret-anthropic-placeholder"),
+            ("Content-Length", &body.len().to_string()),
+        ]);
+        let done = serve(
+            &mut guest,
+            body.to_vec(),
+            "POST",
+            "/claude-code/v1/messages",
+            &headers,
+            &bindings,
+            Some(&addr),
+        );
+        assert!(done.is_ok());
+        let got = String::from_utf8(seen.join().unwrap()).unwrap();
+        assert!(got.ends_with(std::str::from_utf8(body).unwrap()), "{got}");
+        assert!(got.contains("Bearer sk-REAL-123"), "{got}");
     }
 
     #[test]

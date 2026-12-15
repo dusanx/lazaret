@@ -13,10 +13,9 @@ held and inspected before anything entered port. The VM is the quarantine, and w
 is inspected.
 
 > **Status: early, but in daily use.** The author runs Claude Code in it every day: terminals,
-> synced folders, ports, the network gateway and its firewall all work. New and not yet in
-> daily use: keeping the agent's token out of the VM ([Credentials](#credentials)). Expect the
-> machine folder layout to change. Synced folders also sync deletes, so keep your own backups
-> of the folders you sync.
+> synced folders, ports, the network gateway and its firewall all work, and the agent's token
+> stays out of the VM ([Credentials](#credentials)). Expect the machine folder layout to
+> change. Synced folders also sync deletes, so keep your own backups of the folders you sync.
 
 <p align="center">
   <img src="doc/dialog.png" alt="Lazaret asking whether a machine may reach deb.debian.org"
@@ -40,7 +39,7 @@ is inspected.
   connection. Each machine's `firewall.toml` decides which domains the guest may reach, and asks
   you about the rest. Tools that ignore the proxy have no way out, except ssh and other plain
   TCP through a proxy command (see [Network](#network)).
-- The agent's token kept out of the VM (new; Claude Code for now). The guest gets a
+- The agent's token kept out of the VM (Claude Code for now). The guest gets a
   placeholder, and the gateway adds the real token on the way to the one service it is for.
 - Host folders synced into the guest, both ways. Guest changes to files that would run code on
   the host, like `.git/hooks`, are held until you review them.
@@ -187,7 +186,8 @@ neither a terminal nor a window to ask in, domains with no rule are refused.
 
 - New machines start with `default = "ask"` and commented-out rules for common package sources
   and GitHub. A machine without the file gets the same at its next start.
-- Local and private addresses stay refused whatever the file says.
+- Local and private addresses stay refused whatever the file says. Written as an address
+  (`10.0.0.1`, `[::1]`) or as `localhost`, they are refused without asking.
 - A TLS connection must ask the server for the domain it was allowed for (the domain in the
   TLS ClientHello), so an allowed domain can't be used to reach another site on the same servers.
 - A machine made inside another machine starts with `default = "allow"`: the outer machine's

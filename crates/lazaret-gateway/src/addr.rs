@@ -34,6 +34,15 @@ const REFUSED_V6: &[(u128, u32)] = &[
     (0xff00 << 112, 8),           // multicast
 ];
 
+/// Hosts refused before the firewall asks: local or private addresses written as such,
+/// and localhost. Names are never looked up before an answer, so DNS learns nothing.
+pub fn never_reachable(host: &str) -> bool {
+    match host.parse::<IpAddr>() {
+        Ok(ip) => !is_public(ip),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}
+
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => public_v4(v4),
@@ -79,6 +88,28 @@ mod tests {
 
     fn public(s: &str) -> bool {
         is_public(s.parse().unwrap())
+    }
+
+    #[test]
+    fn refused_before_asking() {
+        for h in [
+            "10.0.0.1",
+            "::1",
+            "::ffff:169.254.169.254",
+            "localhost",
+            "a.localhost",
+        ] {
+            assert!(never_reachable(h), "{h}");
+        }
+        for h in [
+            "1.1.1.1",
+            "localtest.me",
+            "10.0.0.1.nip.io",
+            "localhost.com",
+            "github.com",
+        ] {
+            assert!(!never_reachable(h), "{h}");
+        }
     }
 
     #[test]

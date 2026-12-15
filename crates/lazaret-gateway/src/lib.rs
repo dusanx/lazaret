@@ -123,6 +123,12 @@ fn handle(mut guest: UnixStream, upstream: Option<&str>, firewall: &Firewall, bi
             return;
         }
     };
+    if addr::never_reachable(&host) {
+        let why = "only local or private addresses (always refused)";
+        reply_error(&mut guest, 403, "Forbidden", &format!("{host}: {why}"));
+        log(&format!("refused {host}:{port}: {why}"));
+        return;
+    }
     if bindings.bound(&host) {
         let why = "has a bound credential: only through its endpoint";
         reply_error(&mut guest, 403, "Forbidden", &format!("{host} {why}"));
