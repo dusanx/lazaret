@@ -5,7 +5,10 @@
 # debian-rootfs: official Debian trixie rootfs, snapshot 2026-11-23; used only as the build
 #   environment. Its sha256 is the layer digest of Docker Hub's debian:trixie-20261123 (amd64),
 #   fetched from the registry by that digest, which never changes (anonymous token first).
+# lazaret-base: the base image this lazaret expects (build/base.sha256), gzipped, from its own
+#   GitHub release; the line comes from 'lazaret setup --pack DIR'.
 
 cloud-hypervisor-v55.0-static              ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59  https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static
 ch-vmlinux-x86_64-v7.2.8-20261209          d85f99f955785774eb3630523011ea625e12f07f90bffa0cdbf2fe14f3bbd090  https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261209/vmlinux-x86_64
 debian-trixie-amd64-rootfs-20261123.tar.gz 133e21d3e00f3d2179ee10bc16a86f143abd8d09d42089b8b8542a3f01c80448  https://registry-1.docker.io/v2/library/debian/blobs/sha256:133e21d3e00f3d2179ee10bc16a86f143abd8d09d42089b8b8542a3f01c80448
+lazaret-base-87b003c88c4de43523fc0bd4376213cde5b6b60fdc5e0cf976d5a550f53ce7e6.ext4.gz d79743b499c934939114612dd663e2b9825b5b3d6bffff53cae88f23997f8fa8 https://github.com/dusanx/lazaret/releases/download/base-87b003c88c4d/lazaret-base-87b003c88c4de43523fc0bd4376213cde5b6b60fdc5e0cf976d5a550f53ce7e6.ext4.gz

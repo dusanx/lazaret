@@ -168,6 +168,9 @@ enum Cmd {
         /// Build the base image here even if there is one (to verify it, or to make your own)
         #[arg(long)]
         build: bool,
+        /// For releases: also write the base, gzipped, into DIR and print its downloads.txt line
+        #[arg(long, hide = true, value_name = "DIR")]
+        pack: Option<std::path::PathBuf>,
     },
     /// Check that this computer can run machines and build the base image
     Check {
@@ -196,8 +199,9 @@ fn main() -> ExitCode {
 fn run(cmd: Cmd) -> Result<ExitCode, String> {
     let ok = |()| ExitCode::SUCCESS;
     match cmd {
-        Cmd::Setup { build } => downloads::runtime()
+        Cmd::Setup { build, pack } => downloads::runtime()
             .and_then(|()| if build { base::build() } else { base::ensure() })
+            .and_then(|()| pack.map_or(Ok(()), |dir| base::pack(&dir)))
             .map(ok),
         Cmd::Check { quiet } => Ok(if check::run(quiet) {
             ExitCode::SUCCESS

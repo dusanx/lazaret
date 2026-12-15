@@ -1,12 +1,11 @@
 [package]
 name = "lazaret-proto"
-description = "Messages between the Lazaret host and guest"
+description = "Messages between the lazaret host and guest. Internal part of lazaret, no stable API."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
 
 [lints]
 workspace = true

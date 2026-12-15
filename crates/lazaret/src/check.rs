@@ -14,6 +14,8 @@ struct Report {
     quiet: bool,
     color: bool,
     failed: usize,
+    /// Problems here are shown but don't fail the check.
+    optional: bool,
 }
 
 impl Report {
@@ -38,6 +40,12 @@ impl Report {
     }
 
     fn fail(&mut self, s: &str, how: &[String]) {
+        if self.optional {
+            if !self.quiet {
+                out!("  {}    {s}", self.paint("33", "--"));
+            }
+            return;
+        }
         out!("  {}  {s}", self.paint("31", "FAIL"));
         for line in how {
             out!("        {line}");
@@ -61,6 +69,7 @@ pub fn run(quiet: bool) -> bool {
         quiet,
         color: std::io::stdout().is_terminal(),
         failed: 0,
+        optional: false,
     };
     r.heading("To run machines");
     r.check(platform());
@@ -76,9 +85,15 @@ pub fn run(quiet: bool) -> bool {
         "curl",
         "it downloads the hypervisor, the kernel and the base",
     ));
-    r.check(tool("gzip", "gzip", "it unpacks the downloaded base"));
     r.check(free_space());
-    r.heading("\nTo build the base image");
+    if crate::base::needs_no_build() {
+        r.heading(
+            "\nTo build the base image yourself (not needed: lazaret has the base or downloads it)",
+        );
+        r.optional = true;
+    } else {
+        r.heading("\nTo build the base image");
+    }
     for c in build_checks() {
         r.check(c);
     }

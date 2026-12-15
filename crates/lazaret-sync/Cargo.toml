@@ -1,12 +1,11 @@
 [package]
 name = "lazaret-sync"
-description = "Folder sync between host and guest: messages, safe file operations, scanning"
+description = "Folder sync between the lazaret host and guest. Internal part of lazaret, no stable API."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
 
 [dependencies]
 lazaret-proto.workspace = true

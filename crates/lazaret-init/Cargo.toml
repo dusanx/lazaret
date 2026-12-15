@@ -1,12 +1,11 @@
 [package]
 name = "lazaret-init"
-description = "PID 1 inside the Lazaret guest VM"
+description = "PID 1 inside the lazaret guest VM. Internal part of lazaret, no stable API."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
 # Passes the source path to the lazaret command's build script.
 links = "lazaret-init"
 

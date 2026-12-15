@@ -39,6 +39,16 @@ pub fn wanted() -> Result<String, String> {
     }
 }
 
+/// The download of the pinned base, if it has been released.
+fn released() -> Option<downloads::Download> {
+    downloads::find(downloads::BASE).filter(|d| d.name.contains(pinned()))
+}
+
+/// Whether this lazaret can get its base without building it.
+pub fn needs_no_build() -> bool {
+    released().is_some() || cache::base_path(pinned()).is_ok_and(|p| p.is_file())
+}
+
 /// Makes sure the wanted base is in the cache: downloaded if released, else built here.
 pub fn ensure() -> Result<(), String> {
     if unpinned() {
@@ -53,7 +63,7 @@ pub fn ensure() -> Result<(), String> {
     if cache::base_path(pinned())?.is_file() {
         return set_current(pinned());
     }
-    let Some(d) = downloads::find(downloads::BASE) else {
+    let Some(d) = released() else {
         say(&format!(
             "first, base {}: building it here (takes a few minutes)",
             cache::short(pinned())
@@ -87,21 +97,15 @@ fn download(d: &downloads::Download) -> Result<(), String> {
     set_current(pinned())
 }
 
-/// Unpacks a gzipped image with gzip, writing only non-zero blocks so it stays sparse.
+/// Unpacks a gzipped image, writing only non-zero blocks so it stays sparse.
 fn unpack(gz: &Path, dst: &Path) -> Result<(), String> {
     use std::io::Read;
     use std::os::unix::fs::FileExt;
-    use std::process::Stdio;
 
-    let mut child = Command::new("gzip")
-        .arg("-dc")
-        .arg(gz)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("run gzip: {e} (see 'lazaret check')"))?;
-    let mut input = child.stdout.take().ok_or("gzip: no output")?;
     let what = |e: std::io::Error| format!("write {}: {e}", dst.display());
-    let result = (|| {
+    let input = fs::File::open(gz).map_err(|e| format!("read {}: {e}", gz.display()))?;
+    let mut input = flate2::read::GzDecoder::new(std::io::BufReader::new(input));
+    (|| {
         let out = fs::File::create(dst).map_err(what)?;
         let mut buf = vec![0u8; 64 << 10];
         let mut at = 0u64;
@@ -112,7 +116,7 @@ fn unpack(gz: &Path, dst: &Path) -> Result<(), String> {
                 match input.read(&mut buf[n..]) {
                     Ok(0) => break,
                     Ok(k) => n += k,
-                    Err(e) => return Err(format!("read gzip output: {e}")),
+                    Err(e) => return Err(format!("unpack {}: {e}", gz.display())),
                 }
             }
             if n == 0 {
@@ -125,16 +129,53 @@ fn unpack(gz: &Path, dst: &Path) -> Result<(), String> {
         }
         out.set_len(at).map_err(what)?;
         out.sync_all().map_err(what)
-    })();
-    let ok = child.wait().is_ok_and(|s| s.success());
-    match result {
-        Ok(()) if ok => Ok(()),
-        Ok(()) => Err(format!("gzip could not unpack {}", gz.display())),
-        Err(e) => Err(e),
-    }
+    })()
     .inspect_err(|_| {
         let _ = fs::remove_file(dst);
     })
+}
+
+/// Where released bases live: a GitHub release per base, tagged base-<short hash>.
+const RELEASES: &str = "https://github.com/dusanx/lazaret/releases/download";
+
+/// For a release: writes the pinned base, gzipped, into `dir` and prints its downloads.txt
+/// line. The same base gives the same bytes on every machine.
+pub fn pack(dir: &Path) -> Result<(), String> {
+    use std::io::Write;
+
+    let base = cache::base_path(pinned())?;
+    if downloads::sha256_file(&base).ok().as_deref() != Some(pinned()) {
+        return Err(format!(
+            "base {} is not in the cache; run 'lazaret setup' first",
+            cache::short(pinned())
+        ));
+    }
+    let name = format!("{}{}.ext4.gz", downloads::BASE, pinned());
+    let out = dir.join(&name);
+    let tmp = dir.join(format!("{name}.{}", std::process::id()));
+    let what = |e: std::io::Error| format!("write {}: {e}", tmp.display());
+    let written = (|| {
+        fs::create_dir_all(dir).map_err(what)?;
+        let mut input = fs::File::open(&base).map_err(what)?;
+        let file = std::io::BufWriter::new(fs::File::create(&tmp).map_err(what)?);
+        // No name and time 0 in the header: only the content decides the bytes.
+        let mut gz = flate2::GzBuilder::new().write(file, flate2::Compression::best());
+        std::io::copy(&mut input, &mut gz).map_err(what)?;
+        gz.finish()
+            .and_then(|mut f| f.flush())
+            .and_then(|()| fs::rename(&tmp, &out))
+            .map_err(what)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written?;
+    let sha = downloads::sha256_file(&out)?;
+    out!(
+        "{name} {sha} {RELEASES}/base-{}/{name}",
+        cache::short(pinned())
+    );
+    Ok(())
 }
 
 /// Builds the base from the embedded scripts, checks it, files it and makes it current.
@@ -240,6 +281,13 @@ mod tests {
     }
 
     #[test]
+    fn released_base_is_the_pinned_one() {
+        if let Some(d) = downloads::find(downloads::BASE) {
+            assert!(released().is_some(), "{} is not base.sha256's base", d.name);
+        }
+    }
+
+    #[test]
     fn unpack_keeps_holes() {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!("lazaret-unpack-{}", std::process::id()));
@@ -251,14 +299,12 @@ mod tests {
         data[3 << 20..(3 << 20) + 3].copy_from_slice(b"mid");
         *data.last_mut().unwrap() = b'!';
         let gz = dir.join("x.gz");
-        let mut child = Command::new("gzip")
-            .arg("-c")
-            .stdin(std::process::Stdio::piped())
-            .stdout(fs::File::create(&gz).unwrap())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(&data).unwrap();
-        assert!(child.wait().unwrap().success());
+        let mut w = flate2::write::GzEncoder::new(
+            fs::File::create(&gz).unwrap(),
+            flate2::Compression::fast(),
+        );
+        w.write_all(&data).unwrap();
+        w.finish().unwrap();
         let out = dir.join("x");
         unpack(&gz, &out).unwrap();
         assert_eq!(fs::read(&out).unwrap(), data);

@@ -14,7 +14,7 @@ const LIST: &str = include_str!("downloads.txt");
 pub const HYPERVISOR: &str = "cloud-hypervisor-";
 pub const KERNEL: &str = "ch-vmlinux-";
 pub const DEBIAN_ROOTFS: &str = "debian-";
-/// The released base image, gzipped (from M16 on; until then there is no such line).
+/// The released base image, gzipped.
 pub const BASE: &str = "lazaret-base-";
 
 const REGISTRY: &str = "https://registry-1.docker.io/v2/";
@@ -22,20 +22,25 @@ const REGISTRY: &str = "https://registry-1.docker.io/v2/";
 pub struct Download {
     pub name: &'static str,
     sha256: &'static str,
-    url: &'static str,
+    /// Tried in order: the first, then mirrors.
+    urls: Vec<&'static str>,
 }
 
 fn list() -> Vec<Download> {
-    LIST.lines()
+    parse(LIST)
+}
+
+fn parse(text: &'static str) -> Vec<Download> {
+    text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            assert!(f.len() == 3, "downloads.txt: bad line {l}");
+            assert!(f.len() >= 3, "downloads.txt: bad line {l}");
             Download {
                 name: f[0],
                 sha256: f[1],
-                url: f[2],
+                urls: f[2..].to_vec(),
             }
         })
         .collect()
@@ -79,6 +84,47 @@ pub fn fetch(d: &Download) -> Result<PathBuf, String> {
     fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     crate::start::say(&format!("downloading {}", d.name));
     let part = dir.join(format!("{}.part.{}", d.name, std::process::id()));
+    let mut errors = Vec::new();
+    for url in &d.urls {
+        match fetch_from(d, url, &part) {
+            Ok(()) => {
+                let mode = if d.name.starts_with(HYPERVISOR) {
+                    0o755
+                } else {
+                    0o644
+                };
+                return fs::set_permissions(&part, fs::Permissions::from_mode(mode))
+                    .and_then(|()| fs::rename(&part, &path))
+                    .map(|()| path.clone())
+                    .map_err(|e| format!("save {}: {e}", path.display()));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&part);
+                if d.urls.len() > 1 {
+                    crate::start::say(&format!("{url}: {e}"));
+                }
+                errors.push(format!("{url}: {e}"));
+            }
+        }
+    }
+    if errors.iter().any(|e| e.contains("pinned sha256")) {
+        Err(format!(
+            "{} does not match its pinned sha256; refusing to use it.\n  URL: {}\n  A broken \
+             download or a changed upstream file. Try again; if it persists, please report it.",
+            d.name,
+            d.urls.join("\n  or:  ")
+        ))
+    } else {
+        Err(format!(
+            "{} could not be downloaded ({}); check your internet connection and try again",
+            d.name,
+            errors.join("; ")
+        ))
+    }
+}
+
+/// One attempt from one URL into `part`, checked against the pinned sha256.
+fn fetch_from(d: &Download, url: &str, part: &Path) -> Result<(), String> {
     let mut curl = Command::new("curl");
     curl.args(["-fL", "--retry", "3", "--progress-bar"]).args([
         "--proto",
@@ -86,41 +132,23 @@ pub fn fetch(d: &Download) -> Result<PathBuf, String> {
         "--proto-redir",
         "=https",
     ]);
-    if let Some(token) = registry_token(d.url)? {
+    if let Some(token) = registry_token(url)? {
         // curl drops this header when the registry redirects to its storage.
         curl.arg("-H").arg(format!("Authorization: Bearer {token}"));
     }
-    let status = curl.arg("-o").arg(&part).arg(d.url).status();
-    let result = match status {
-        Err(e) => Err(format!("run curl: {e} (see 'lazaret check')")),
-        Ok(s) if !s.success() => Err(format!(
-            "download failed: {} (check your internet connection and try again)",
-            d.url
-        )),
-        Ok(_) => match sha256_file(&part) {
-            Ok(s) if s == d.sha256 => {
-                let mode = if d.name.starts_with(HYPERVISOR) {
-                    0o755
-                } else {
-                    0o644
-                };
-                fs::set_permissions(&part, fs::Permissions::from_mode(mode))
-                    .and_then(|()| fs::rename(&part, &path))
-                    .map_err(|e| format!("save {}: {e}", path.display()))
-            }
-            Ok(_) => Err(format!(
-                "{} does not match its pinned sha256; refusing to use it.\n  URL: {}\n  \
-                 A broken download or a changed upstream file. Try again; if it persists, \
-                 please report it.",
-                d.name, d.url
-            )),
-            Err(e) => Err(e),
-        },
-    };
-    if result.is_err() {
-        let _ = fs::remove_file(&part);
+    let status = curl
+        .arg("-o")
+        .arg(part)
+        .arg(url)
+        .status()
+        .map_err(|e| format!("run curl: {e} (see 'lazaret check')"))?;
+    if !status.success() {
+        return Err("download failed".into());
     }
-    result.map(|()| path)
+    if sha256_file(part)? != d.sha256 {
+        return Err("does not match its pinned sha256".into());
+    }
+    Ok(())
 }
 
 /// Docker Hub serves even public blobs only with a token, which anyone can get.
@@ -142,10 +170,7 @@ fn registry_token(url: &str) -> Result<Option<String>, String> {
     let body = String::from_utf8_lossy(&out.stdout);
     match token_from(&body) {
         Some(t) if out.status.success() => Ok(Some(t.to_string())),
-        _ => Err(format!(
-            "download failed: no access token from auth.docker.io for {repo} (check your \
-             internet connection and try again)"
-        )),
+        _ => Err(format!("no access token from auth.docker.io for {repo}")),
     }
 }
 
@@ -202,12 +227,23 @@ mod tests {
 
     #[test]
     fn the_list() {
-        for prefix in [HYPERVISOR, KERNEL, DEBIAN_ROOTFS] {
+        for prefix in [HYPERVISOR, KERNEL, DEBIAN_ROOTFS, BASE] {
             let d = pinned(prefix);
             assert!(crate::cache::valid_hash(d.sha256), "{}", d.name);
-            assert!(d.url.starts_with("https://"), "{}", d.url);
+            assert!(
+                d.urls.iter().all(|u| u.starts_with("https://")),
+                "{}",
+                d.name
+            );
         }
-        assert_eq!(list().len(), 3);
+        assert_eq!(list().len(), 4);
+    }
+
+    #[test]
+    fn mirrors() {
+        let l = parse("# comment\n\nf-1 abc https://a/f https://b/f\ng-1 def https://c/g\n");
+        assert_eq!(l[0].urls, ["https://a/f", "https://b/f"]);
+        assert_eq!(l[1].urls, ["https://c/g"]);
     }
 
     #[test]

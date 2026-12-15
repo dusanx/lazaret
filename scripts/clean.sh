@@ -3,7 +3,7 @@
 # clean.sh images:   removes built images and runtime files (keeps downloads and bases).
 # clean.sh all:      removes everything in $LAZARET_CACHE. Machines are kept.
 set -euo pipefail
-source "$(dirname "$0")/../crates/lazaret-cli/src/build/common.sh"
+source "$(dirname "$0")/../crates/lazaret/src/build/common.sh"
 
 case ${1:-} in
     buildenv)

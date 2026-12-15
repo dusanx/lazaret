@@ -19,7 +19,7 @@ use rustix::net::{
 
 use crate::{Context, Res, vsock};
 
-/// Must match http_proxy in the base image (crates/lazaret-cli/src/build/guest/customize-base.sh).
+/// Must match http_proxy in the base image (crates/lazaret/src/build/guest/customize-base.sh).
 pub const PROXY_ADDR: &str = lazaret_proto::GUEST_PROXY;
 /// After a failed accept (out of descriptors, say): don't spin.
 pub const ACCEPT_PAUSE: Duration = Duration::from_millis(100);

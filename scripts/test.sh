@@ -2,7 +2,7 @@
 # Runs the checks that CI would run: formatting, lints (host and guest target), unit tests,
 # and a syntax check of the scripts. VM boot tests are not included yet.
 set -euo pipefail
-source "$(dirname "$0")/../crates/lazaret-cli/src/build/common.sh"
+source "$(dirname "$0")/../crates/lazaret/src/build/common.sh"
 
 cd "$(dirname "$0")/.."
 step "Formatting"
@@ -14,7 +14,7 @@ cargo clippy --locked --target x86_64-unknown-linux-musl -p lazaret-init -- -D w
 step "Unit tests"
 cargo test --locked --workspace --quiet
 step "Script syntax"
-B=crates/lazaret-cli/src/build
+B=crates/lazaret/src/build
 for f in scripts/*.sh $B/*.sh; do bash -n "$f"; done
 for f in $B/guest/*.sh; do sh -n "$f"; done
 if command -v shellcheck >/dev/null; then

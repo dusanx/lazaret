@@ -14,7 +14,7 @@ RUST_SOURCES := $(shell find crates -type f) Cargo.toml Cargo.lock rust-toolchai
 RUST_CHECK := command -v rustup >/dev/null || { echo "rustup not found. The build needs the pinned Rust version and the x86_64-unknown-linux-musl target, which distribution Rust packages usually can't provide. Install rustup: https://rustup.rs (then open a new terminal)"; exit 1; }
 
 .DEFAULT_GOAL := help
-.PHONY: help check build base test clean distclean
+.PHONY: help check build base test release-binary clean distclean
 
 help:
 	@echo "Lazaret (experimental). Targets:"
@@ -23,6 +23,7 @@ help:
 	@echo "  make build      build the lazaret command, then get the pinned base (lazaret setup)"
 	@echo "  make base       build the base from the scripts here, even if it differs from the pin"
 	@echo "  make test       formatting, lints, unit tests, script checks"
+	@echo "  make release-binary  the release build (glibc 2.28, same bytes everywhere), its sha256"
 	@echo "  make clean      remove built images (keeps downloads, bases and machines)"
 	@echo "  make distclean  remove everything in $(LAZARET_CACHE) (machines are kept)"
 	@echo
@@ -51,9 +52,13 @@ base:
 test:
 	@scripts/test.sh
 
+release-binary:
+	@$(RUST_CHECK)
+	@scripts/release-binary.sh
+
 $(CLI): $(RUST_SOURCES)
 	@echo "==> Building the lazaret command"
-	@cargo build --release --locked -p lazaret-cli
+	@cargo build --release --locked -p lazaret
 	@touch $@
 
 clean:
