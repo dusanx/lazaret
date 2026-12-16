@@ -152,8 +152,8 @@ Sizes, in `machine.toml` and on the command line, are numbers of GB (1024³ byte
 
 `lazaret start` can change settings for one run without touching `machine.toml`: `--cpus`,
 `--memory-gb`, `--port` (repeatable; replaces the file's ports), `--no-ports`, `--nested`,
-`--no-nested`, and `--map` (see [Synced folders](#synced-folders)). `status` shows the flags a
-running machine was started with.
+`--no-nested`, and `--map` (see [Synced folders](#synced-folders)). `status` shows a running
+machine's settings for that run, and the flags it was started with.
 
 ```
 lazaret start my-first-machine --cpus 8 --memory-gb 12 --port 3000

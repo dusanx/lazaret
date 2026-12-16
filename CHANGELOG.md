@@ -13,7 +13,17 @@
 - `protect-add` and `protect-remove` in a map add to or take from the default list, so the
   rest of it still follows new versions. `machine.toml` no longer copies the list into its
   comments, where it would go stale.
-- `lazaret start` lists each synced folder with the paths it protects.
+- `lazaret start` output follows what happens: this run's settings in the same layout as
+  `lazaret status` (now with credentials, and folders with the paths each protects), then the
+  guest log, then "is running" with the commands to use, once every folder's first copy is in
+  place. Color now means something: bold for steps, green only for "is running", yellow for what
+  needs attention (including held changes). When the machine stops, it says how long it ran and
+  how many changes are held.
+- `lazaret status` on a running machine shows that run's settings and folders, flags and
+  `--map` folders included; on a stopped one, `machine.toml`'s. Maps are called folders there
+  too.
+- Quieter guest log: no complaints from KVM drivers the guest can't use, and routine init
+  lines are gone.
 
 ## 0.1.0 - 2026-12-15
 

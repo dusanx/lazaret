@@ -77,7 +77,7 @@ struct HostHooks {
 
 impl Hooks for HostHooks {
     fn log(&self, line: &str) {
-        say(&format!("\x1b[36m{}\x1b[0m", escape_log(line.as_bytes())));
+        say(&format!("\x1b[33m{}\x1b[0m", escape_log(line.as_bytes())));
     }
 
     fn copied(&self, map: usize, files: u64, bytes: u64) {
@@ -100,7 +100,7 @@ impl Hooks for HostHooks {
         }
         let (files, bytes) = self.sent.lock().unwrap_or_else(|e| e.into_inner())[map];
         say(&format!(
-            "\x1b[36msync: {name}: first copy done, {files} files, {} in {:.1}s; now syncing both ways\x1b[0m",
+            "sync: {name}: first copy done, {files} files, {} in {:.1}s; now syncing both ways",
             Size(bytes).human(),
             self.started.elapsed().as_secs_f32()
         ));

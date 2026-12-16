@@ -40,14 +40,8 @@ pub fn remove_made_folders() {
     made.sort_by_key(|p| std::cmp::Reverse(p.len()));
     if let Ok(home) = Root::open(Path::new(user::HOME), None) {
         for p in made {
-            if let Ok((dir, name)) = home.parent(p, false)
-                && home.rmdir(&dir, name).is_ok()
-            {
-                println!(
-                    "lazaret-init: removed {}/{} (made for a map)",
-                    user::HOME,
-                    show(p)
-                );
+            if let Ok((dir, name)) = home.parent(p, false) {
+                let _ = home.rmdir(&dir, name);
             }
         }
     }
@@ -116,9 +110,7 @@ pub fn serve(listener: OwnedFd, disk: bool) {
 }
 
 struct Target {
-    name: String,
     store: PathBuf,
-    guest: PathBuf,
     /// The guest path under the home folder.
     rel: Vec<u8>,
 }
@@ -137,11 +129,6 @@ impl Hooks for GuestHooks {
         let dir = guest_folder(&t.rel)?;
         let target = format!("/proc/self/fd/{}", dir.as_raw_fd());
         mount_bind(&t.store, target.as_str()).map_err(|e| format!("bind mount: {e}"))?;
-        println!(
-            "lazaret-init: sync: {} ready at {}",
-            t.name,
-            t.guest.display()
-        );
         Ok(())
     }
 }
@@ -163,18 +150,12 @@ fn start(mut conn: fs::File, disk: bool) -> Res<()> {
             Ok((root, store, rel)) => {
                 specs.push(MapSpec {
                     id: i as u16,
-                    name: name.clone(),
+                    name,
                     root,
                     protect: Protect::default(),
                     held: None,
                 });
-                let guest = Path::new(user::HOME).join(String::from_utf8_lossy(&rel).as_ref());
-                targets.push(Target {
-                    name,
-                    store,
-                    guest,
-                    rel,
-                });
+                targets.push(Target { store, rel });
                 None
             }
             Err(e) => Some(e),
@@ -238,12 +219,10 @@ fn guest_folder(rel: &[u8]) -> Res<OwnedFd> {
 /// Sends the last changes and waits until the host has them. Called before power off.
 pub fn flush() {
     let Some(sync) = SYNC.get().and_then(|s| s.lock().ok()?.take()) else {
-        return;
+        return println!("lazaret-init: powering off");
     };
-    println!("lazaret-init: syncing folders before power off");
-    if sync.flush(FLUSH_QUIET) {
-        println!("lazaret-init: folders synced");
-    } else {
+    println!("lazaret-init: powering off, after the last folder changes reach the host");
+    if !sync.flush(FLUSH_QUIET) {
         println!("lazaret-init: the final folder sync did not finish");
     }
 }

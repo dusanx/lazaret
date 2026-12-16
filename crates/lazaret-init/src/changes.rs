@@ -12,7 +12,6 @@ const MAX_NAMES: usize = 15;
 pub fn summarize(lower: &Path, upper: &Path) {
     let (changed, bytes, removed) = count(upper);
     if changed == 0 && removed == 0 {
-        println!("lazaret-init: system changes kept: none");
         return;
     }
     println!(

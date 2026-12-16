@@ -10,7 +10,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rustix::io::{FdFlags, fcntl_setfd};
@@ -94,6 +94,7 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
         )
     })?;
     let _map_locks = maps::lock(m, &active)?;
+    step(&format!("Starting {}", m.short_name()));
     let base = m.base_disk();
     if !base.is_file() {
         let hash = m.base()?;
@@ -122,12 +123,6 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
         nested,
         config.credential_requests_per_minute,
     )?);
-    for (recipe, secret) in &config.credentials {
-        say(&format!(
-            "Credential {secret} for {recipe}: the guest gets {}, the gateway adds the real one",
-            crate::secrets::placeholder(secret)
-        ));
-    }
     let rt = m.runtime_dir()?;
     let socket = m.socket()?;
     let disks = [
@@ -162,6 +157,18 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
             .map(|a| format!("{}\t{}\n", a.name, a.host.display()))
             .collect();
         let _ = fs::write(rt.join("maps"), lines);
+        let folders: String = active
+            .iter()
+            .map(|a| {
+                format!(
+                    "{}\t{}\t{}\n",
+                    a.name,
+                    a.host.display(),
+                    maps::guest_display(&a.guest)
+                )
+            })
+            .collect();
+        let _ = fs::write(rt.join(crate::machine::RUN_FOLDERS), folders);
         for a in active.iter().filter(|a| adhoc.contains(&a.name)) {
             maps::remember_adhoc(m, a)?;
         }
@@ -186,12 +193,13 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
 
         let terminal = crate::ask::interactive();
         let dialog = crate::ask::dialog();
-        let asking = dialog.as_ref().map(|d| d.name());
         let can_ask = terminal || dialog.is_some();
         let firewall = Arc::new(Firewall::open(m.firewall_path(), can_ask)?);
         let _keys = terminal.then(crate::ask::single_keys);
 
-        step("Starting the VM");
+        let rows = crate::machine::machine_rows(&config);
+        let _ = fs::write(rt.join(crate::machine::RUN_SETTINGS), rows.join("\n"));
+        show_plan(m, rows, &active, can_ask);
         raise_open_files();
         {
             let socket = socket.clone();
@@ -216,7 +224,7 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
             .arg(&runtime.kernel)
             .arg("--initramfs")
             .arg(&runtime.initramfs)
-            .args(["--cmdline", "console=ttyS0 quiet"])
+            .args(["--cmdline", &cmdline(config.nested)])
             .args([
                 "--cpus",
                 &format!(
@@ -254,7 +262,14 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
         let mut child =
             spawned.map_err(|e| format!("start {}: {e}", runtime.hypervisor.display()))?;
         let _ = fs::write(rt.join("vm.pid"), format!("{}\n", child.id()));
+        let started = Instant::now();
 
+        say("\nGuest log (kernel and init):");
+        let done = Arc::new(AtomicBool::new(false));
+        let mut tail = Some({
+            let (log, done) = (m.serial_log(), Arc::clone(&done));
+            thread::spawn(move || tail_log(&log, &done))
+        });
         let ready = wait_ready(&mut child, &m.serial_log(), &stop_requests);
         let result = match ready {
             Ready::Yes => {
@@ -267,13 +282,7 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
                          won't find the endpoint\x1b[0m"
                     ));
                 }
-                let ports = crate::forward::start(&socket, &config.ports);
-                banner(m, &active, &ports, terminal, asking);
-                let done = Arc::new(AtomicBool::new(false));
-                let tail = {
-                    let (log, done) = (m.serial_log(), Arc::clone(&done));
-                    thread::spawn(move || tail_log(&log, &done))
-                };
+                crate::forward::start(&socket, &config.ports);
                 let session = if active.is_empty() {
                     None
                 } else {
@@ -287,9 +296,23 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
                         }
                     }
                 };
-                run_until_stopped(&mut child, &socket, &stop_requests, session.as_ref());
-                done.store(true, Ordering::SeqCst);
-                let _ = tail.join();
+                // Ready for attach and shell once every folder's first copy is in place.
+                let mut waiting = true;
+                let mut tick = || {
+                    if waiting && !sync::states(&rt).iter().any(|(_, s)| sync::copying(s)) {
+                        waiting = false;
+                        banner(m);
+                    }
+                };
+                run_until_stopped(
+                    &mut child,
+                    &socket,
+                    &stop_requests,
+                    session.as_ref(),
+                    &m.short_name(),
+                    &mut tick,
+                );
+                end_tail(&done, &mut tail);
                 say("");
                 if !active.is_empty() {
                     // Without a session nothing came from the guest, so nothing can be lost.
@@ -300,7 +323,23 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
                         keep_unsynced(m, &stamp);
                     }
                 }
-                step("The VM has stopped.");
+                step(&format!(
+                    "{} has stopped (ran {}).",
+                    m.short_name(),
+                    ran(started.elapsed())
+                ));
+                let held = maps::held(m).len();
+                if held > 0 {
+                    let (n, s) = if held == 1 {
+                        ("One guest change", "is")
+                    } else {
+                        (&*format!("{held} guest changes"), "are")
+                    };
+                    say(&format!(
+                        "\x1b[33m{n} to protected paths {s} held: lazaret held {}\x1b[0m",
+                        m.cli_arg()
+                    ));
+                }
                 Ok(ExitCode::SUCCESS)
             }
             Ready::Exited => Err(format!(
@@ -324,6 +363,7 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
                 ))
             }
         };
+        end_tail(&done, &mut tail);
         firewall.end_run();
         if let Some(line) = bindings.summary() {
             say(&line);
@@ -365,34 +405,27 @@ fn keep_unsynced(m: &Machine, stamp: &str) {
 }
 
 fn show_maps(active: &[Active]) {
+    use crate::machine::row;
     if active.is_empty() {
-        return;
+        return say(&row("Folders", "none"));
     }
-    let rows: Vec<_> = active
-        .iter()
-        .map(|a| {
-            (
-                format!("{:?}:", a.name),
-                paths::tilde(&a.host),
-                maps::guest_display(&a.guest),
-                String::new(),
-            )
-        })
-        .collect();
-    say("\nFolders synced both ways (host <-> guest): changes, new files and deletions.");
-    for (line, a) in maps::show(&rows).iter().zip(active) {
-        say(&format!("  {line}"));
+    for (i, a) in active.iter().enumerate() {
+        let line = format!(
+            "{:?}: {} <-> {}",
+            a.name,
+            paths::tilde(&a.host),
+            maps::guest_display(&a.guest)
+        );
+        say(&row(if i == 0 { "Folders" } else { "" }, &line));
         for l in protected_lines(&a.protect.patterns(), 80) {
             say(&l);
         }
     }
-    say("Guest changes to protected paths are held for 'lazaret held' and 'lazaret accept'.");
-    say("attach and shell wait until the first copy is in the guest.");
 }
 
-/// "    protected: a, b, c", wrapped at `width` under the first path.
+/// "protected: a, b, c" under a folder, wrapped at `width` under the first path.
 fn protected_lines(patterns: &[String], width: usize) -> Vec<String> {
-    const HEAD: &str = "    protected: ";
+    const HEAD: &str = "              protected: ";
     if patterns.is_empty() {
         return vec![format!("{HEAD}nothing")];
     }
@@ -464,6 +497,8 @@ fn run_until_stopped(
     socket: &Path,
     stop: &Receiver<()>,
     session: Option<&sync::Session>,
+    name: &str,
+    tick: &mut dyn FnMut(),
 ) {
     let mut stopping: Option<Instant> = None;
     let mut killed = false;
@@ -474,7 +509,7 @@ fn run_until_stopped(
         if stop.try_recv().is_ok() {
             if stopping.is_none() {
                 say("");
-                step("Stopping the VM (press Ctrl-C again to kill it)");
+                step(&format!("Stopping {name} (press Ctrl-C again to kill it)"));
                 let socket = socket.to_path_buf();
                 thread::spawn(move || {
                     if let Err(e) = control::shutdown(&socket) {
@@ -487,6 +522,9 @@ fn run_until_stopped(
                 let _ = child.kill();
                 killed = true;
             }
+        }
+        if stopping.is_none() {
+            tick();
         }
         // The guest syncs its last changes before powering off: wait while data moves.
         let since = stopping.map(|t| match session {
@@ -508,13 +546,16 @@ fn run_until_stopped(
     }
 }
 
-fn banner(
-    m: &Machine,
-    active: &[Active],
-    ports: &[crate::config::PortMap],
-    terminal: bool,
-    dialog: Option<&str>,
-) {
+/// What this run will do, known before the VM starts.
+fn show_plan(m: &Machine, rows: Vec<String>, active: &[Active], can_ask: bool) {
+    for line in crate::machine::settings(m, rows, can_ask) {
+        say(&line);
+    }
+    show_maps(active);
+}
+
+/// Shown once attach and shell work.
+fn banner(m: &Machine) {
     let arg = m.cli_arg();
     let (attach, shell, stop) = (
         format!("lazaret attach {arg}"),
@@ -524,30 +565,41 @@ fn banner(
     let session = crate::DEFAULT_SESSION;
     let w = attach.len().max(shell.len()).max(stop.len()) + 3;
     say(&format!(
-        "\n\x1b[1;32mThe VM is running.\x1b[0m In another terminal:\n\
-         \x20 {attach:<w$}terminal in tmux session '{session}' (detach with Ctrl-b d)\n\
-         \x20 {shell:<w$}plain shell (like ssh)\n\
-         \x20 {stop:<w$}power off (Ctrl-C here does the same)\n\
-         \n\
-         Network: through the gateway only (HTTP proxy in the guest). firewall.toml decides each\n\
-         domain ('lazaret edit {arg} --firewall'); local and private addresses are always refused.\n\
-         Gateway lines below show each connection{}.",
-        match (terminal, dialog) {
-            (true, Some(d)) =>
-                format!(", and questions about domains it doesn't list (also in {d})"),
-            (true, None) => ", and questions about domains it doesn't list".into(),
-            (false, Some(d)) => format!("; domains it doesn't list are asked in {d}"),
-            (false, None) => "; domains it doesn't list are denied (no terminal to ask in)".into(),
-        }
+        "\n\x1b[1;32m==> {} is running.\x1b[0m In another terminal:\n\
+         \x20 {attach:<w$}terminal in tmux session '{session}'\n\
+         \x20 {shell:<w$}plain shell\n\
+         \x20 {stop:<w$}power off (or Ctrl-C here)\n",
+        m.short_name()
     ));
-    if !ports.is_empty() {
-        say("\nGuest ports on this computer:");
-        for p in ports {
-            say(&format!("  localhost:{} -> guest port {}", p.host, p.guest));
-        }
+}
+
+fn end_tail(done: &AtomicBool, tail: &mut Option<JoinHandle<()>>) {
+    done.store(true, Ordering::SeqCst);
+    if let Some(t) = tail.take() {
+        let _ = t.join();
     }
-    show_maps(active);
-    say("\nGuest log (kernel and init; control characters shown escaped):");
+}
+
+/// Kernel command line. Skips the KVM drivers the guest can't use, which only complain:
+/// both without nested KVM, the other vendor's with it.
+fn cmdline(nested: bool) -> String {
+    let cpu = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let has = |flag: &str| {
+        cpu.lines()
+            .find(|l| l.starts_with("flags"))
+            .is_some_and(|l| l.split_whitespace().any(|f| f == flag))
+    };
+    let skip = match (nested, has("vmx"), has("svm")) {
+        (false, _, _) => "vt_init,svm_init",
+        (true, true, false) => "svm_init",
+        (true, false, true) => "vt_init",
+        _ => "",
+    };
+    let mut c = "console=ttyS0 quiet".to_string();
+    if !skip.is_empty() {
+        c.push_str(&format!(" initcall_blacklist={skip}"));
+    }
+    c
 }
 
 /// Prints the guest's serial log as it grows, escaped, until `done` and fully read.
@@ -567,7 +619,13 @@ fn tail_log(path: &Path, done: &AtomicBool) {
             pending.extend_from_slice(&buf[..n]);
             if let Some(end) = pending.iter().rposition(|&b| b == b'\n') {
                 let lines: Vec<u8> = pending.drain(..=end).collect();
-                print_raw(&crate::text::escape_log(&lines));
+                let shown: Vec<u8> = lines
+                    .split_inclusive(|&b| b == b'\n')
+                    .filter(|l| !power_down(l))
+                    .flatten()
+                    .copied()
+                    .collect();
+                print_raw(&crate::text::escape_log(&shown));
             } else if pending.len() > MAX_LOG_LINE {
                 print_raw(&crate::text::escape_log(&pending));
                 pending.clear();
@@ -582,6 +640,21 @@ fn tail_log(path: &Path, done: &AtomicBool) {
             return;
         }
         thread::sleep(POLL);
+    }
+}
+
+/// The kernel's last line, "[   65.241649] reboot: Power down": the stop line says it.
+fn power_down(line: &[u8]) -> bool {
+    line.starts_with(b"[") && line.trim_ascii_end().ends_with(b"] reboot: Power down")
+}
+
+/// "12s", "1m 05s", "2h 03m".
+fn ran(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
     }
 }
 
@@ -615,21 +688,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stop_line_parts() {
+        assert!(power_down(b"[   65.241649] reboot: Power down\n"));
+        assert!(!power_down(b"reboot: Power down\n"));
+        assert_eq!(ran(Duration::from_secs(12)), "12s");
+        assert_eq!(ran(Duration::from_secs(65)), "1m 05s");
+        assert_eq!(ran(Duration::from_secs(7380)), "2h 03m");
+    }
+
+    #[test]
     fn protected_lists() {
-        assert_eq!(protected_lines(&[], 80), ["    protected: nothing"]);
+        assert_eq!(
+            protected_lines(&[], 80),
+            ["              protected: nothing"]
+        );
         let two = [".git/config".to_string(), ".claude".to_string()];
         assert_eq!(
             protected_lines(&two, 80),
-            ["    protected: .git/config, .claude"]
+            ["              protected: .git/config, .claude"]
         );
         let default = crate::config::default_protect();
         let lines = protected_lines(&default, 80);
         assert!(lines.len() > 1 && lines.iter().all(|l| l.len() <= 80));
-        assert!(lines[1..].iter().all(|l| l.starts_with(&" ".repeat(15))));
+        assert!(lines[1..].iter().all(|l| l.starts_with(&" ".repeat(25))));
         let joined: Vec<String> = lines
             .iter()
             .flat_map(|l| {
-                l[15..]
+                l[25..]
                     .split(", ")
                     .map(|w| w.trim_end_matches(',').to_string())
             })

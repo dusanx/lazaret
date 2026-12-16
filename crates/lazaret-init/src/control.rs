@@ -19,7 +19,6 @@ pub fn serve(listener: OwnedFd) {
         };
         match read_frame(&mut conn) {
             Ok(Some(Frame::Shutdown)) => {
-                println!("lazaret-init: shutdown requested");
                 maps::flush();
                 power::power_off();
             }

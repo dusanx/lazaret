@@ -37,15 +37,6 @@ const QUESTION_PY: &str = include_str!("question.py");
 /// doc/logo.svg at 160 pixels: GTK reads PNG itself, SVG needs librsvg.
 const LOGO_PNG: &[u8] = include_bytes!("logo.png");
 
-impl Dialog {
-    pub fn name(&self) -> &'static str {
-        match self {
-            Dialog::Gtk(_) => "a GTK window",
-            Dialog::Zenity(_) => "a zenity dialog",
-        }
-    }
-}
-
 /// The dialog to use, if there is a desktop: our GTK window if python3 can load GTK 4, else
 /// zenity. LAZARET_DIALOG=gtk or zenity picks one, 0 turns the dialog off.
 pub fn dialog() -> Option<Dialog> {

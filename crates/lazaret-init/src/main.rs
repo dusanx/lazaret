@@ -60,7 +60,7 @@ fn swap_on() {
     let mut cmd = std::process::Command::new("/usr/sbin/swapon");
     cmd.arg("--discard").arg(&dev).env_clear();
     match children::output(&mut cmd, "swapon", 0) {
-        Ok((0, _)) => println!("lazaret-init: swap on {}", dev.display()),
+        Ok((0, _)) => {}
         Ok((status, _)) => println!("lazaret-init: swapon failed with status {status}"),
         Err(e) => println!("lazaret-init: {e}"),
     }
@@ -101,7 +101,7 @@ fn run() -> Res<()> {
     let terminal = vsock::listen_on(TERMINAL_PORT)?;
     thread::spawn(move || control::serve(control));
     thread::spawn(move || terminal::serve(terminal));
-    println!("lazaret-init: ready (control port {CONTROL_PORT}, terminal port {TERMINAL_PORT})");
+    println!("lazaret-init: ready");
 
     children::reap_forever()
 }

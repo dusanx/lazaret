@@ -55,10 +55,6 @@ pub fn serve(
     let listener =
         UnixListener::bind(&path).map_err(|e| format!("listen on {}: {e}", path.display()))?;
     let upstream = Path::new(GUEST_MARKER).exists().then_some(GUEST_PROXY);
-    match upstream {
-        Some(_) => log("inside a Lazaret machine: connections go through its own gateway"),
-        None => log("firewall.toml decides domains; local and private addresses refused"),
-    }
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         let Ok(conn) = conn else {

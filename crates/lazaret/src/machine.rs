@@ -389,25 +389,23 @@ pub fn status(m: &Machine) -> Result<(), String> {
     } else {
         "stopped".to_string()
     };
-    out!("State     {state}");
-    out!("Machine   {}", m.display());
-    out!("CPUs      {}", config.cpus);
-    let swap = match config.disks.swap {
-        Size(0) => "no swap".to_string(),
-        s => format!("swap {s}"),
+    out!("{}", row("State", &state));
+    out!("{}", row("Machine", &m.display()));
+    // While running, the settings of this run (flags included), as start saved them.
+    let saved = if running {
+        m.runtime_dir()
+            .ok()
+            .and_then(|d| fs::read_to_string(d.join(RUN_SETTINGS)).ok())
+    } else {
+        None
     };
-    out!("Memory    {} ({swap})", config.memory);
-    let on_off = |b: bool| if b { "on" } else { "off" };
-    out!("Nested    {}", on_off(config.nested));
-    out!("Clipboard {}", on_off(config.clipboard));
-    if config.ports.is_empty() {
-        out!("Ports     none");
+    let rows = match saved {
+        Some(text) => text.lines().map(String::from).collect(),
+        None => machine_rows(&config),
+    };
+    for line in settings(m, rows, true) {
+        out!("{line}");
     }
-    for (i, p) in config.ports.iter().enumerate() {
-        let label = if i == 0 { "Ports" } else { "" };
-        out!("{label:<9} localhost:{} -> guest {}", p.host, p.guest);
-    }
-    show_firewall(m);
     for (i, (name, path)) in [
         ("base", m.base_disk()),
         ("system", m.system_disk()),
@@ -421,9 +419,15 @@ pub fn status(m: &Machine) -> Result<(), String> {
         let size = disk::apparent(&path).map(Size);
         match (used, size) {
             (Some(used), Some(size)) => {
-                out!("{label:<9} {name:<7} {size} ({used} used on the host)")
+                out!(
+                    "{}",
+                    row(
+                        label,
+                        &format!("{name:<7} {size} ({used} used on the host)")
+                    )
+                )
             }
-            _ => out!("{label:<9} {name:<7} missing"),
+            _ => out!("{}", row(label, &format!("{name:<7} missing"))),
         }
     }
     let base = m.base().unwrap_or_else(|e| format!("unknown ({e})"));
@@ -440,90 +444,178 @@ pub fn status(m: &Machine) -> Result<(), String> {
     } else {
         ", not in the machine folder yet: the next start copies it"
     };
-    out!("Base      {} ({base_state}{missing})", cache::short(&base));
+    out!(
+        "{}",
+        row(
+            "Base",
+            &format!("{} ({base_state}{missing})", cache::short(&base))
+        )
+    );
     show_maps(m, &config, running);
     Ok(())
 }
 
-fn show_firewall(m: &Machine) {
+/// "Label       value": the layout of status and of the start summary.
+pub fn row(label: &str, value: &str) -> String {
+    format!("{label:<11} {value}")
+}
+
+/// Files in the runtime folder: this run's settings lines, and its folders
+/// (name, host, guest; tab-separated).
+pub const RUN_SETTINGS: &str = "settings";
+pub const RUN_FOLDERS: &str = "folders";
+
+/// The settings lines with the firewall's, which can change during a run, put in.
+/// Without a way to ask, domains not listed are denied.
+pub fn settings(m: &Machine, mut rows: Vec<String>, can_ask: bool) -> Vec<String> {
+    let at = rows.len().min(4);
+    rows.insert(at, row("Firewall", &firewall_summary(m, can_ask)));
+    rows
+}
+
+/// A machine's settings as status and start show them, without the firewall.
+pub fn machine_rows(config: &Config) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(row("CPUs", &config.cpus.to_string()));
+    let swap = match config.disks.swap {
+        Size(0) => "no swap".to_string(),
+        s => format!("swap {s}"),
+    };
+    out.push(row("Memory", &format!("{} ({swap})", config.memory)));
+    let on_off = |b: bool| if b { "on" } else { "off" };
+    out.push(row("Nested", on_off(config.nested)));
+    out.push(row("Clipboard", on_off(config.clipboard)));
+    let creds: Vec<String> = config
+        .credentials
+        .iter()
+        .map(|(recipe, secret)| format!("{recipe} (secret {secret})"))
+        .collect();
+    let creds = if creds.is_empty() {
+        "not used".to_string()
+    } else {
+        creds.join(", ")
+    };
+    out.push(row("Credentials", &creds));
+    if config.ports.is_empty() {
+        out.push(row("Ports", "none"));
+    }
+    for (i, p) in config.ports.iter().enumerate() {
+        let label = if i == 0 { "Ports" } else { "" };
+        out.push(row(
+            label,
+            &format!("localhost:{} -> guest {}", p.host, p.guest),
+        ));
+    }
+    out
+}
+
+fn firewall_summary(m: &Machine, can_ask: bool) -> String {
     use lazaret_gateway::firewall::{self, Default};
-    let text = match fs::read_to_string(m.firewall_path()) {
-        Ok(text) => text,
-        Err(_) => {
-            out!("Firewall  none yet; the next start creates firewall.toml");
-            return;
+    let Ok(text) = fs::read_to_string(m.firewall_path()) else {
+        return "none yet; the next start creates firewall.toml".into();
+    };
+    let rules = match firewall::parse(&text) {
+        Ok(rules) => rules,
+        Err(e) => return format!("firewall.toml: {}", firewall::one_line(&e)),
+    };
+    let now = firewall::now();
+    let live: Vec<_> = rules
+        .hosts
+        .values()
+        .filter(|r| r.until.is_none_or(|u| now < u))
+        .collect();
+    let count = |allow: bool| {
+        let all = live.iter().filter(|r| r.allow == allow);
+        match all.clone().filter(|r| r.run).count() {
+            0 => all.count().to_string(),
+            run => format!("{} ({run} this run)", all.count()),
         }
     };
-    match firewall::parse(&text) {
-        Ok(rules) => {
-            let now = firewall::now();
-            let live: Vec<_> = rules
-                .hosts
-                .values()
-                .filter(|r| r.until.is_none_or(|u| now < u))
-                .collect();
-            let count = |allow: bool| {
-                let all = live.iter().filter(|r| r.allow == allow);
-                match all.clone().filter(|r| r.run).count() {
-                    0 => all.count().to_string(),
-                    run => format!("{} ({run} this run)", all.count()),
-                }
-            };
-            let default = match rules.default {
-                Default::Ask => "ask about",
-                Default::Allow => "allow",
-                Default::Deny => "deny",
-            };
-            let default = match rules.this_run {
-                Some(true) => "allow (this run)",
-                Some(false) => "deny (this run)",
-                None => default,
-            };
-            out!(
-                "Firewall  {default} domains not listed; {} allowed, {} denied",
-                count(true),
-                count(false)
-            );
-        }
-        Err(e) => out!("Firewall  firewall.toml: {}", firewall::one_line(&e)),
-    }
+    let default = match rules.default {
+        Default::Ask if can_ask => "ask about",
+        Default::Ask => "deny (nowhere to ask)",
+        Default::Allow => "allow",
+        Default::Deny => "deny",
+    };
+    let default = match rules.this_run {
+        Some(true) => "allow (this run)",
+        Some(false) => "deny (this run)",
+        None => default,
+    };
+    format!(
+        "{default} domains not listed; {} allowed, {} denied",
+        count(true),
+        count(false)
+    )
 }
 
 fn show_maps(m: &Machine, config: &Config, running: bool) {
-    let states = match (running, m.runtime_dir()) {
-        (true, Ok(rt)) => crate::sync::states(&rt),
-        _ => Vec::new(),
+    let rt = m.runtime_dir().ok().filter(|_| running);
+    let states = rt
+        .as_ref()
+        .map(|rt| crate::sync::states(rt))
+        .unwrap_or_default();
+    let note = |name: &str, host: &str| match states.iter().find(|s| s.0 == name) {
+        Some((_, state)) if state.starts_with("refused") || maps::syncing(host) => state.clone(),
+        Some(_) => "not syncing: its 'lazaret start' process is gone".into(),
+        None => "not synced".into(),
     };
-    let rows: Vec<_> = config
-        .maps
-        .iter()
-        .map(|(name, c)| {
-            let note = match states.iter().find(|s| &s.0 == name) {
-                Some((_, state)) if state.starts_with("refused") || maps::syncing(&c.host) => {
-                    state.clone()
-                }
-                Some(_) => "not syncing: its 'lazaret start' process is gone".into(),
-                None if running => "not synced in this run".into(),
-                None if c.start => "synced at every start".into(),
-                None => format!("synced with --map {name}"),
-            };
-            let guest = maps::guest_path(&c.guest).unwrap_or_else(|_| c.guest.clone());
-            (
-                name.clone(),
-                c.host.clone(),
-                maps::guest_display(&guest),
-                note,
-            )
-        })
-        .collect();
+    let saved = rt
+        .as_ref()
+        .and_then(|rt| fs::read_to_string(rt.join(RUN_FOLDERS)).ok());
+    let rows: Vec<_> = match saved {
+        // This run's folders, ad-hoc ones included.
+        Some(text) => text
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split('\t');
+                let (name, host, guest) = (f.next()?, f.next()?, f.next()?);
+                Some((
+                    format!("{name:?}:"),
+                    paths::tilde(Path::new(host)),
+                    guest.to_string(),
+                    note(name, host),
+                ))
+            })
+            .collect(),
+        None => config
+            .maps
+            .iter()
+            .map(|(name, c)| {
+                let when = if c.start {
+                    "synced at every start".into()
+                } else {
+                    format!("synced with --map {name}")
+                };
+                let guest = maps::guest_path(&c.guest).unwrap_or_else(|_| c.guest.clone());
+                (
+                    format!("{name:?}:"),
+                    c.host.clone(),
+                    maps::guest_display(&guest),
+                    if running { note(name, &c.host) } else { when },
+                )
+            })
+            .collect(),
+    };
+    if rows.is_empty() {
+        out!("{}", row("Folders", "none"));
+    }
     for (i, line) in maps::show(&rows).iter().enumerate() {
-        out!("{:<9} {line}", if i == 0 { "Maps" } else { "" });
+        out!("{}", row(if i == 0 { "Folders" } else { "" }, line));
     }
     let held = maps::held(m).len();
     if held > 0 {
+        let n = if held == 1 {
+            "1 guest change".to_string()
+        } else {
+            format!("{held} guest changes")
+        };
         out!(
-            "Held      {held} guest change(s) to protected paths; see: lazaret held {}",
-            m.cli_arg()
+            "{}",
+            row(
+                "Held",
+                &format!("{n} to protected paths; see: lazaret held {}", m.cli_arg())
+            )
         );
     }
     let unsynced = fs::read_dir(&m.dir)
@@ -539,7 +631,13 @@ fn show_maps(m: &Machine, config: &Config, running: bool) {
         .unwrap_or(0);
     if unsynced > 0 {
         out!(
-            "Unsynced  {unsynced} guest copy(ies) of synced folders kept after a run that ended without a final sync (maps-unsynced-*.ext4)"
+            "{}",
+            row(
+                "Unsynced",
+                &format!(
+                    "{unsynced} guest copy(ies) of synced folders kept after a run that ended without a final sync (maps-unsynced-*.ext4)"
+                )
+            )
         );
     }
 }
