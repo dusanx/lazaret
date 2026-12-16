@@ -372,21 +372,48 @@ fn show_maps(active: &[Active]) {
         .iter()
         .map(|a| {
             (
-                a.name.clone(),
+                format!("{:?}:", a.name),
                 paths::tilde(&a.host),
                 maps::guest_display(&a.guest),
                 String::new(),
             )
         })
         .collect();
-    say(
-        "\nFolders synced both ways (host <-> guest), deletions too; protected paths\n\
-         (like .git/hooks) are held for 'lazaret accept':",
-    );
-    for line in maps::show(&rows) {
+    say("\nFolders synced both ways (host <-> guest): changes, new files and deletions.");
+    for (line, a) in maps::show(&rows).iter().zip(active) {
         say(&format!("  {line}"));
+        for l in protected_lines(&a.protect.patterns(), 80) {
+            say(&l);
+        }
     }
+    say("Guest changes to protected paths are held for 'lazaret held' and 'lazaret accept'.");
     say("attach and shell wait until the first copy is in the guest.");
+}
+
+/// "    protected: a, b, c", wrapped at `width` under the first path.
+fn protected_lines(patterns: &[String], width: usize) -> Vec<String> {
+    const HEAD: &str = "    protected: ";
+    if patterns.is_empty() {
+        return vec![format!("{HEAD}nothing")];
+    }
+    let mut lines = vec![HEAD.to_string()];
+    for (i, p) in patterns.iter().enumerate() {
+        let item = if i + 1 < patterns.len() {
+            format!("{p},")
+        } else {
+            p.clone()
+        };
+        let line = lines.last_mut().unwrap();
+        if line.len() > HEAD.len() && line.len() + 1 + item.len() > width {
+            lines.push(format!("{:width$}{item}", "", width = HEAD.len()));
+        } else {
+            if line.len() > HEAD.len() {
+                line.push(' ');
+            }
+            line.push_str(&item);
+        }
+    }
+    lines
 }
 
 fn disk_arg(path: &Path, extra: &str) -> String {
@@ -581,4 +608,32 @@ fn print_raw(text: &str) {
     let mut out = io::stdout().lock();
     let _ = out.write_all(text.as_bytes());
     let _ = out.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_lists() {
+        assert_eq!(protected_lines(&[], 80), ["    protected: nothing"]);
+        let two = [".git/config".to_string(), ".claude".to_string()];
+        assert_eq!(
+            protected_lines(&two, 80),
+            ["    protected: .git/config, .claude"]
+        );
+        let default = crate::config::default_protect();
+        let lines = protected_lines(&default, 80);
+        assert!(lines.len() > 1 && lines.iter().all(|l| l.len() <= 80));
+        assert!(lines[1..].iter().all(|l| l.starts_with(&" ".repeat(15))));
+        let joined: Vec<String> = lines
+            .iter()
+            .flat_map(|l| {
+                l[15..]
+                    .split(", ")
+                    .map(|w| w.trim_end_matches(',').to_string())
+            })
+            .collect();
+        assert_eq!(joined, default);
+    }
 }

@@ -68,6 +68,8 @@ pub fn select(
                     guest,
                     start: false,
                     protect: default_protect(),
+                    protect_add: Vec::new(),
+                    protect_remove: Vec::new(),
                 },
             );
             adhoc.push(name.clone());
@@ -253,7 +255,7 @@ pub fn resolve(m: &Machine, config: &Config, names: &[String]) -> Result<Vec<Act
             }
         }
         let guest = guest_path(&c.guest).map_err(|e| format!("{what}: {e}"))?;
-        let protect = Protect::new(&c.protect).map_err(|e| format!("{what}: {e}"))?;
+        let protect = Protect::new(&c.protected()).map_err(|e| format!("{what}: {e}"))?;
         for o in &out {
             if overlap(&host, &o.host) {
                 return Err(format!("maps {} and {name} overlap on the host", o.name));

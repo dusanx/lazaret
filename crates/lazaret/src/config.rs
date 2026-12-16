@@ -242,6 +242,33 @@ pub struct MapConfig {
     /// Guest changes to these paths are held for review.
     #[serde(default = "default_protect")]
     pub protect: Vec<String>,
+    #[serde(default, rename = "protect-add")]
+    pub protect_add: Vec<String>,
+    #[serde(default, rename = "protect-remove")]
+    pub protect_remove: Vec<String>,
+}
+
+impl MapConfig {
+    /// The list in use: protect (or the default), plus protect-add, minus protect-remove.
+    pub fn protected(&self) -> Vec<String> {
+        // As 'lazaret start' shows them, so a pasted ".vscode," or ".vscode/" matches too.
+        let norm = |p: &String| {
+            p.trim()
+                .trim_end_matches(',')
+                .trim()
+                .trim_matches('/')
+                .to_string()
+        };
+        let mut list: Vec<String> = Vec::new();
+        for p in self.protect.iter().chain(&self.protect_add).map(norm) {
+            if !list.contains(&p) {
+                list.push(p);
+            }
+        }
+        let remove: Vec<String> = self.protect_remove.iter().map(norm).collect();
+        list.retain(|p| !remove.contains(p));
+        list
+    }
 }
 
 const MAPS_HELP: &str = r#"# Folders kept in sync between host and guest, both ways, file for file.
@@ -252,12 +279,12 @@ const MAPS_HELP: &str = r#"# Folders kept in sync between host and guest, both w
 # host = "~/code/project"
 # guest = "~/project"        # under ~ (/home/user); "project" means the same, missing folders are created
 # start = true               # sync at every start; otherwise only with --map project
-# protect = [".git/config", ".git/hooks"]   # the default; [] syncs these too
 #
 # [maps.notes]
 # host = "~/notes"
 # guest = "notes"
-# protect = [".git/config", ".git/hooks", ".envrc"]
+# protect-add = [".zed"]          # held too, besides the default list
+# protect-remove = [".vscode"]    # no longer held
 #
 # The same in one line per map (both forms can be mixed, each name once):
 # [maps]
@@ -269,15 +296,34 @@ const MAPS_HELP: &str = r#"# Folders kept in sync between host and guest, both w
 # lazaret start <machine> --map ~/code/x:~/x          a folder for this run (adhoc1, ...)
 # lazaret start <machine> --no-maps                   nothing
 #
-# Guest changes to protected paths are held: see them with 'lazaret held <machine>',
-# then 'lazaret accept' or 'lazaret drop' them (all, a map, or map:path).
+# Protected paths are files that host tools run code from by themselves: git hooks and
+# config, Claude Code and editor settings, and similar. Guest changes to them are held;
+# the guest keeps its own version. 'lazaret start' shows each map's list, the README
+# explains the default one. protect-add and protect-remove change the list, and the rest
+# of the default keeps up with new versions; protect = [...] replaces it, [] protects nothing.
+# See held changes with 'lazaret held <machine>', then 'lazaret accept' or 'lazaret
+# drop' them (all, a map, or map:path; review before accepting all).
 # Maps can't overlap, guest folders must be empty, and a folder synced by
 # another running machine is refused.
 "#;
 
-/// Files that run code on the host by themselves (git runs them for 'git status').
+/// Files that host tools run code from by themselves (git runs hooks for 'git status').
 pub fn default_protect() -> Vec<String> {
-    vec![".git/config".into(), ".git/hooks".into()]
+    [
+        ".git/config",
+        ".git/hooks",
+        ".git/commondir",
+        ".claude",
+        ".mcp.json",
+        ".vscode",
+        ".idea",
+        ".envrc",
+        "mise.toml",
+        ".pre-commit-config.yaml",
+        "lefthook.yml",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 #[derive(Debug, Deserialize)]
@@ -595,8 +641,61 @@ mod tests {
             crate::maps::guest_path(&m.guest).unwrap();
         }
         assert!(a.maps["project"].start && !a.maps["notes"].start);
-        assert_eq!(a.maps["project"].protect, default_protect());
-        assert!(a.maps["notes"].protect.contains(&".envrc".to_string()));
+        assert_eq!(a.maps["project"].protected(), default_protect());
+        let mut notes = default_protect();
+        notes.retain(|p| p != ".vscode");
+        notes.push(".zed".into());
+        assert_eq!(a.maps["notes"].protected(), notes);
+    }
+
+    #[test]
+    fn protect_add_and_remove() {
+        let base = "cpus = 2\nmemory-gb = 2\n[disks]\nsystem-gb = 32\nhome-gb = 32\nswap-gb = 0\n";
+        let c = Config::parse(&format!(
+            "{base}[maps]\na = {{ host = \"/x\", guest = \"x\", protect = [\"p\", \"q\"], \
+             protect-add = [\"q\", \"r\"], protect-remove = [\"p\", \"gone\"] }}\n"
+        ))
+        .unwrap();
+        assert_eq!(c.maps["a"].protected(), ["q", "r"]);
+        let c = Config::parse(&format!(
+            "{base}[maps]\na = {{ host = \"/x\", guest = \"x\", protect-add = [\".zed/\", \".zed\"], \
+             protect-remove = [\".vscode/\", \" .idea, \", \"lefthook.yml\"] }}\n"
+        ))
+        .unwrap();
+        let mut want = default_protect();
+        want.retain(|p| ![".vscode", ".idea", "lefthook.yml"].contains(&p.as_str()));
+        want.push(".zed".into());
+        assert_eq!(c.maps["a"].protected(), want);
+    }
+
+    #[test]
+    fn default_protect_holds() {
+        let p = lazaret_sync::path::Protect::new(&default_protect()).unwrap();
+        for held in [
+            ".git/hooks/pre-commit",
+            "sub/.git/config",
+            ".git/commondir",
+            ".git",
+            ".claude/settings.json",
+            "a/.claude/settings.local.json",
+            ".mcp.json",
+            ".vscode/tasks.json",
+            ".idea/workspace.xml",
+            ".envrc",
+            "x/mise.toml",
+            ".pre-commit-config.yaml",
+            "lefthook.yml",
+        ] {
+            assert!(p.holds(held.as_bytes()), "{held}");
+        }
+        for free in [
+            "src/main.rs",
+            "claude.md",
+            ".github/workflows/ci.yml",
+            "envrc",
+        ] {
+            assert!(!p.holds(free.as_bytes()), "{free}");
+        }
     }
 
     #[test]

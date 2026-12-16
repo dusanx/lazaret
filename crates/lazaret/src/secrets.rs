@@ -39,7 +39,7 @@ pub const RECIPES: [&str; 1] = ["claude-code"];
 
 pub fn recipe(name: &str) -> Option<Recipe> {
     match name {
-        // Checked with Claude Code 2.1.347 (plan.org, M13 findings).
+        // Host, header and paths as Claude Code 2.1.347 sends them with an OAuth token.
         "claude-code" => Some(Recipe {
             host: "api.anthropic.com",
             header: "authorization",

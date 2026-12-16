@@ -64,8 +64,9 @@ pub fn show(path: &[u8]) -> String {
     s
 }
 
-/// Protected paths, as patterns of names. A pattern matches at any depth, so ".git/hooks"
-/// also covers "sub/.git/hooks/pre-commit".
+/// Protected paths. A pattern like "a/b/c" matches at any depth and protects c, file or folder,
+/// and everything in it; a and b can't be swapped for a link or a file that would point it
+/// somewhere else.
 #[derive(Debug, Clone, Default)]
 pub struct Protect(Vec<Vec<Vec<u8>>>);
 
@@ -87,9 +88,15 @@ impl Protect {
         Ok(Protect(out))
     }
 
-    /// Is a file or symlink at `path` protected? Directories never are. A pattern counts at
-    /// any depth, and so do its leading names: a ".git" file or symlink can point git at a
-    /// config anywhere.
+    /// The patterns as written, for showing.
+    pub fn patterns(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .map(|p| String::from_utf8_lossy(&p.join(&b'/')).into_owned())
+            .collect()
+    }
+
+    /// Is a file or symlink at `path` protected? Directories never are.
     pub fn holds(&self, path: &[u8]) -> bool {
         let names: Vec<&[u8]> = path.split(|&b| b == b'/').collect();
         self.0.iter().any(|pat| {

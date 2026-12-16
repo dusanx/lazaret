@@ -135,7 +135,7 @@ fn tls_config() -> Result<ClientConfig, String> {
             "no system certificate authorities found (is ca-certificates installed?)".into(),
         );
     }
-    // Deprecated for lacking post-quantum key exchange; chosen for a simple build (M13).
+    // Deprecated for lacking post-quantum key exchange; chosen for a simple build.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     Ok(ClientConfig::builder_with_provider(provider)

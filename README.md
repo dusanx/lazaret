@@ -42,7 +42,7 @@ is inspected.
 - The agent's token kept out of the VM (Claude Code for now). The guest gets a
   placeholder, and the gateway adds the real token on the way to the one service it is for.
 - Host folders synced into the guest, both ways. Guest changes to files that would run code on
-  the host, like `.git/hooks`, are held until you review them.
+  the host, like `.git/hooks` or `.claude/settings.json`, are held until you review them.
 - Guest terminal output is filtered. Colours and cursor movement pass; notifications, links,
   window titles and other escapes that reach outside the terminal are dropped.
   `LAZARET_FILTER_LOG=<file>` records what was dropped.
@@ -79,22 +79,22 @@ is inspected.
 
 You need Linux on x86_64 with KVM. `lazaret` is a single command; get it one of three ways.
 
-Download it from the [latest release](https://github.com/dusanx/lazaret/releases/latest) (runs on
-glibc 2.28 and newer: Debian 10, Ubuntu 20.04, RHEL 8 and later):
+**Download it** from the [latest release](https://github.com/dusanx/lazaret/releases/latest)
+(runs on glibc 2.28 and newer: Debian 10, Ubuntu 20.04, RHEL 8 and later):
 
 ```
 curl -fLo lazaret https://github.com/dusanx/lazaret/releases/latest/download/lazaret-x86_64-linux
 chmod +x lazaret              # then move it somewhere on your PATH, like ~/.local/bin
 ```
 
-Or build it with cargo, from crates.io (needs [rustup](https://rustup.rs)):
+**Or install it from crates.io** with cargo (needs [rustup](https://rustup.rs)):
 
 ```
 rustup target add x86_64-unknown-linux-musl     # the guest's init is built for it
-cargo install --locked lazaret
+cargo install --locked lazaret                  # --locked: the dependency versions we tested
 ```
 
-Or build it from a clone (needs git, make and rustup, which gets the pinned Rust by itself):
+**Or build it from a clone** (needs git, make and rustup, which gets the pinned Rust by itself):
 
 ```
 git clone https://github.com/dusanx/lazaret
@@ -102,7 +102,7 @@ cd lazaret
 make build                    # prints where lazaret is
 ```
 
-Then check that this computer is ready; it says how to fix anything missing:
+**Then check** that this computer is ready; it says how to fix anything missing:
 
 ```
 lazaret check
@@ -278,16 +278,22 @@ syncs none.
 - Symlinks are synced as symlinks and never followed. Lazaret never writes outside the host
   folder, but a guest symlink can point anywhere on the host, and your editor will follow it:
   opening `notes.txt -> ~/.bashrc` on the host edits `~/.bashrc`.
-- **Protected paths** are files that make the host run code by themselves. By default these are
-  `.git/config` and `.git/hooks` at any depth, and a `.git` that is a file or symlink: git runs
-  hooks and settings from them, often just because an editor ran `git status`. Guest changes
-  to them are held (deletes pass: they run nothing). `lazaret held my-first-machine` lists
-  held changes, `lazaret accept my-first-machine` applies them and
-  `lazaret drop my-first-machine` throws them away. Set `protect = [...]` per map to change the
-  list, for example to add `".claude"`, `".mcp.json"`, `".envrc"` or `".vscode"`. Not covered:
-  a bare repository the guest creates in a subfolder (`HEAD`, `objects/`, `config`). Whether
-  git on the host uses its `config` depends on git's `safe.bareRepository` setting; set it to
-  `explicit` to be sure.
+- **Protected paths** are files that host tools run code from by themselves, often without you
+  running anything: git runs hooks and settings just because an editor ran `git status`, and your
+  project folder is usually already trusted by your editor and Claude Code on the host. By default:
+  `.git/config`, `.git/hooks` and `.git/commondir` (git), `.claude` and `.mcp.json` (Claude Code),
+  `.vscode` and `.idea` (editors), `.envrc` and `mise.toml` (shell), `.pre-commit-config.yaml` and
+  `lefthook.yml` (commit hooks). A pattern like `a/b/c` matches at any depth and protects `c`, file
+  or folder, and everything in it; `a` and `b` can't be swapped for a link or a file that would
+  point it somewhere else. Guest changes to protected paths are held, and the guest keeps its own
+  version; deletes pass, they run nothing. `lazaret held my-first-machine` lists held changes,
+  `lazaret accept my-first-machine project:.claude/settings.json` applies one (or a map, or all of
+  them), and `lazaret drop my-first-machine` throws them away. Review before accepting all. To
+  change the list for a map, set `protect-add = [...]` or `protect-remove = [...]`: the rest of the
+  default still follows new versions. `protect = [...]` replaces the list, and `[]` protects
+  nothing. Not covered: a bare repository the guest creates in a subfolder (`HEAD`, `objects/`,
+  `config`). Whether git on the host uses its `config` depends on git's `safe.bareRepository`
+  setting; set it to `explicit` to be sure.
 - Lazaret refuses to sync your whole home folder, its own folders, maps that overlap, a folder
   another running machine syncs, and a guest path that is not empty.
 
@@ -342,6 +348,18 @@ On the host:
 
 - **Ubuntu 24.04 and newer** block the rootless user namespaces that building the base uses
   (only needed to build it yourself). `lazaret check` detects this and shows the fix.
+
+## Plans
+
+Roughly in this order, and changed by what real use asks for:
+
+- macOS on Apple Silicon.
+- Copies of the downloads (hypervisor, kernel, Debian rootfs) in this project's releases, so
+  `lazaret` doesn't depend on other projects keeping their files.
+- Our own kernel: smaller, with EROFS for the base and Landlock.
+- Credentials for more services than Claude Code, when someone needs them.
+
+What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Development
 
