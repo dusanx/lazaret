@@ -226,6 +226,9 @@ neither a terminal nor a window to ask in, domains with no rule are refused.
   trust.
 - A machine made inside another machine starts with `default = "allow"`: the outer machine's
   gateway already decides each domain.
+- Plain `http://` requests (apt uses them) pass one request per connection: the gateway sets
+  the `Host` it checked, sends that request and its body, and drops anything sent after it, so
+  a second request can't reach another site on the same server. Chunked uploads are refused.
 - Plain TCP (ssh, databases) goes through the same gateway with a proxy command, and the same
   rules apply. For ssh, after `sudo apt install openssh-client netcat-openbsd`:
   `ssh -o ProxyCommand='nc -X connect -x 127.0.0.1:3128 %h %p' host`. Tools that can't use a

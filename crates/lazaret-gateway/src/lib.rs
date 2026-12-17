@@ -119,6 +119,17 @@ fn handle(mut guest: UnixStream, upstream: Option<&str>, firewall: &Firewall, bi
             return;
         }
     };
+    if let Request::Http { body: None, .. } = &request {
+        let why = "a chunked body (only bodies with a Content-Length are passed on)";
+        reply_error(
+            &mut guest,
+            411,
+            "Length Required",
+            &format!("{host}: {why}"),
+        );
+        log(&format!("refused {host}:{port}: {why}"));
+        return;
+    }
     if addr::never_reachable(&host) {
         let why = "only local or private addresses (always refused)";
         reply_error(&mut guest, 403, "Forbidden", &format!("{host}: {why}"));
@@ -148,19 +159,22 @@ fn handle(mut guest: UnixStream, upstream: Option<&str>, firewall: &Firewall, bi
             return;
         }
     };
-    let (sent, head_len, tls_name) = match &request {
+    let (sent, head_len, tls_name, limit) = match &request {
         Request::Connect { .. } => (
             guest.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n"),
             0,
             Some(host.as_str()),
+            None,
         ),
-        Request::Http { head, .. } => (server.write_all(head), head.len() as u64, None),
+        Request::Http { head, body, .. } => {
+            (server.write_all(head), head.len() as u64, None, *body)
+        }
         Request::Endpoint { .. } => return,
     };
     if sent.is_err() {
         return;
     }
-    let (up, down, refused) = splice(guest, server, rest, tls_name);
+    let (up, down, refused) = splice(guest, server, rest, tls_name, limit);
     if let Some(why) = refused {
         log(&format!("refused {host}:{port}: {why}"));
         return;
@@ -317,11 +331,14 @@ fn is_own(ip: IpAddr) -> bool {
 /// Copies both ways until both sides are done, starting with `first` (guest bytes already
 /// read); returns bytes sent up and down, and why the tunnel was cut, if it was. With
 /// `tls_name`, a TLS start must ask for that name before anything goes up.
+/// Passes bytes both ways until both sides are done. With `limit`, only that many bytes go to
+/// the server (one plain HTTP request's body); whatever the guest sends after is dropped.
 fn splice(
     guest: UnixStream,
     server: TcpStream,
     first: Vec<u8>,
     tls_name: Option<&str>,
+    limit: Option<u64>,
 ) -> (u64, u64, Option<String>) {
     let (Ok(mut guest_read), Ok(mut server_write)) = (guest.try_clone(), server.try_clone()) else {
         return (0, 0, None);
@@ -336,9 +353,20 @@ fn splice(
             let _ = guest_read.shutdown(Shutdown::Both);
             return (0, Some(why));
         }
+        if let Some(limit) = limit {
+            first.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        }
         if server_write.write_all(&first).is_err() {
             let _ = server_write.shutdown(Shutdown::Both);
             return (0, None);
+        }
+        if let Some(limit) = limit {
+            let left = limit - first.len() as u64;
+            let n = first.len() as u64 + copy(&mut (&mut guest_read).take(left), &mut server_write);
+            // Read and drop the rest: a socket closed with unread bytes resets, and the
+            // reply could be lost. Not shut down for writing: some servers take that as an abort.
+            copy(&mut guest_read, &mut io::sink());
+            return (n, None);
         }
         let n = first.len() as u64 + copy(&mut guest_read, &mut server_write);
         let _ = server_write.shutdown(Shutdown::Write);
@@ -448,6 +476,7 @@ fn size(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     #[test]
     fn own_addresses_are_refused() {
@@ -458,7 +487,6 @@ mod tests {
 
     /// A fake outer gateway: checks the CONNECT line, then sends `reply` and echoes.
     fn outer(reply: &'static str, expect: &'static str) -> String {
-        use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         thread::spawn(move || {
@@ -501,6 +529,43 @@ mod tests {
         let h = hello(&[sni("example.com")]);
         assert!(tls_check(&h[..20], "example.com").is_err());
         assert!(tls_check(b"", "example.com").is_ok());
+    }
+
+    #[test]
+    fn plain_http_passes_one_request_only() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .unwrap();
+            got
+        });
+        let (mut guest, ours) = UnixStream::pair().unwrap();
+        let to_server = TcpStream::connect(addr).unwrap();
+        // The body, then a second request already read with the head.
+        let first = b"hello GET / HTTP/1.1\r\nHost: other.example\r\n\r\n".to_vec();
+        let gateway = thread::spawn(move || splice(ours, to_server, first, None, Some(5)));
+        guest
+            .write_all(b"GET / HTTP/1.1\r\nHost: third.example\r\n\r\n")
+            .unwrap();
+        assert_eq!(server.join().unwrap(), b"hello");
+        let mut reply = Vec::new();
+        guest.read_to_end(&mut reply).unwrap();
+        assert!(reply.ends_with(b"\r\n\r\nok"));
+        drop(guest);
+        let (up, _, refused) = gateway.join().unwrap();
+        assert_eq!((up, refused), (5, None));
     }
 
     #[test]

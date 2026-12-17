@@ -10,11 +10,14 @@ const MAX_HOST: usize = 253;
 pub enum Request {
     /// CONNECT host:port, a tunnel (usually TLS).
     Connect { host: String, port: u16 },
-    /// A plain HTTP request; `head` is rewritten for the origin server.
+    /// A plain HTTP request; `head` is rewritten for the origin server. `body` is its length,
+    /// None for a chunked body (refused: only one request may reach the server, so its end
+    /// must be known).
     Http {
         host: String,
         port: u16,
         head: Vec<u8>,
+        body: Option<u64>,
     },
     /// A request to the gateway itself (`/name/...`): a credential endpoint.
     Endpoint {
@@ -74,6 +77,24 @@ pub fn parse(head: &[u8]) -> Result<Request, String> {
     let (authority, path) = absolute_http_url(target)?;
     let (host, port) = host_port(authority, Some(80))?;
 
+    let mut length: Option<u64> = None;
+    let mut chunked = false;
+    for (name, value) in &headers {
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            chunked = true;
+        } else if name.eq_ignore_ascii_case("content-length") {
+            let n = (!value.is_empty()
+                && value.len() <= 15
+                && value.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| value.parse::<u64>().ok())
+            .flatten();
+            match (n, length) {
+                (Some(n), None) => length = Some(n),
+                _ => return Err("malformed or repeated Content-Length".into()),
+            }
+        }
+    }
+
     // Origin-form request line; Host from the URL; one request per connection.
     let mut out = format!("{method} {path} {version}\r\nHost: {authority}\r\n");
     for (name, value) in headers {
@@ -91,6 +112,11 @@ pub fn parse(head: &[u8]) -> Result<Request, String> {
         host,
         port,
         head: out.into_bytes(),
+        body: if chunked {
+            None
+        } else {
+            Some(length.unwrap_or(0))
+        },
     })
 }
 
@@ -215,7 +241,10 @@ mod tests {
         let req = b"GET http://deb.debian.org/debian/dists/trixie/InRelease HTTP/1.1\r\n\
             Host: evil.example\r\nUser-Agent: apt\r\nProxy-Authorization: x\r\n\
             Connection: keep-alive\r\nProxy-Connection: keep-alive";
-        let Ok(Request::Http { host, port, head }) = parse(req) else {
+        let Ok(Request::Http {
+            host, port, head, ..
+        }) = parse(req)
+        else {
             panic!()
         };
         assert_eq!((host.as_str(), port), ("deb.debian.org", 80));
@@ -229,7 +258,9 @@ mod tests {
     #[test]
     fn plain_http_paths_and_ports() {
         let head = |t: &str| match parse(format!("GET {t} HTTP/1.1").as_bytes()) {
-            Ok(Request::Http { host, port, head }) => {
+            Ok(Request::Http {
+                host, port, head, ..
+            }) => {
                 let head = String::from_utf8(head).unwrap();
                 Ok((host, port, head.lines().next().unwrap().to_string()))
             }
@@ -281,5 +312,30 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{}", String::from_utf8_lossy(bad));
         }
+    }
+
+    #[test]
+    fn plain_http_body_length() {
+        let body = |hs: &str| match parse(format!("POST http://a.example/ HTTP/1.1{hs}").as_bytes())
+        {
+            Ok(Request::Http { body, .. }) => Ok(body),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e),
+        };
+        assert_eq!(body(""), Ok(Some(0)));
+        assert_eq!(body("\r\nContent-Length: 12"), Ok(Some(12)));
+        assert_eq!(body("\r\ncontent-length: 0"), Ok(Some(0)));
+        assert_eq!(body("\r\nTransfer-Encoding: chunked"), Ok(None));
+        assert_eq!(
+            body("\r\nContent-Length: 5\r\nTransfer-Encoding: chunked"),
+            Ok(None)
+        );
+        for bad in ["+5", "-1", "0x5", "", "1,1", "9999999999999999"] {
+            assert!(
+                body(&format!("\r\nContent-Length: {bad}")).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(body("\r\nContent-Length: 5\r\nContent-Length: 5").is_err());
     }
 }

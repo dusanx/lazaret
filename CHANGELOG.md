@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Plain `http://` requests: the gateway now passes exactly one request and its body to the
+  server, and drops anything the guest sends after it. Before, more requests could follow the
+  first one to the same server, with a `Host` the firewall never checked. Chunked uploads over
+  plain HTTP are refused. Reported by Marko Jokinen.
+
 - The README no longer claims the TLS name check stops domain fronting. It doesn't: inside the
   encrypted connection a program can ask a shared CDN for another site. The docs now say so.
   Reported by Marko Jokinen.
