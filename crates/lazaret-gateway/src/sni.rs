@@ -1,5 +1,6 @@
 //! The name in a TLS ClientHello (SNI), read before a tunnel carries anything else, so a
-//! tunnel opened for one name can't ask the server for another (domain fronting).
+//! tunnel opened for one name can't openly ask for another. Domain fronting (another Host
+//! inside TLS) isn't stopped.
 
 /// A ClientHello larger than this is refused.
 pub const MAX_HELLO: usize = 64 << 10;

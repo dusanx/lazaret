@@ -219,8 +219,11 @@ neither a terminal nor a window to ask in, domains with no rule are refused.
   and GitHub. A machine without the file gets the same at its next start.
 - Local and private addresses stay refused whatever the file says. Written as an address
   (`10.0.0.1`, `[::1]`) or as `localhost`, they are refused without asking.
-- A TLS connection must ask the server for the domain it was allowed for (the domain in the
-  TLS ClientHello), so an allowed domain can't be used to reach another site on the same servers.
+- A TLS connection must ask the server for the domain it was allowed for (the name in the TLS
+  ClientHello). This doesn't stop domain fronting: inside the encrypted connection a program can ask
+  the same servers for another site, and a shared CDN may serve it. Lazaret doesn't break TLS open
+  to check. Allowing a domain behind a large CDN can reach more than that domain, so allow what you
+  trust.
 - A machine made inside another machine starts with `default = "allow"`: the outer machine's
   gateway already decides each domain.
 - Plain TCP (ssh, databases) goes through the same gateway with a proxy command, and the same

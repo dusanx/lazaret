@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The README no longer claims the TLS name check stops domain fronting. It doesn't: inside the
+  encrypted connection a program can ask a shared CDN for another site. The docs now say so.
+  Reported by Marko Jokinen.
+
 - The credential endpoint refuses paths that aren't plain: `..` and `.` parts, empty parts,
   `%` escapes and unusual characters. Before, `GET /v1/models/../../...` passed the
   `/v1/models` rule and went out with the real token, leaving it to the server how to read
