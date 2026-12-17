@@ -403,9 +403,48 @@ fn direct(
     if let Err(e) = sent {
         return Err(refuse(502, format!("{shown}: {}: {e}", b.host)));
     }
-    let mut server = BufReader::new(server);
-    let reply = read_reply_head(&mut server)
-        .map_err(|e| refuse(502, format!("{shown}: {}: {e}", b.host)))?;
+    let up = (line.len() + head.len() + body.len()) as u64;
+    let a = answer(&mut BufReader::new(server), &mut *guest, b, method)
+        .map_err(|(c, r, e)| (c, r, format!("{shown}: {e}")))?;
+    let note = match a.removed {
+        0 => String::new(),
+        n => format!("; removed the secret from the answer {n} times"),
+    };
+    let cut = if a.cut { "; cut short" } else { "" };
+    let used = if a.tin + a.tout > 0 {
+        format!(", {} tokens in, {} out", tokens(a.tin), tokens(a.tout))
+    } else {
+        String::new()
+    };
+    Ok((
+        format!(
+            "{shown} ({addr}): {} up, {} down, {}{used}{cut}{note}",
+            size(up),
+            size(a.down),
+            a.status
+        ),
+        a.tin,
+        a.tout,
+    ))
+}
+
+struct Answered {
+    status: u16,
+    down: u64,
+    tin: u64,
+    tout: u64,
+    cut: bool,
+    removed: usize,
+}
+
+/// Reads the server's answer and passes it to the guest, without the secret.
+fn answer(
+    server: &mut impl BufRead,
+    guest: impl Write,
+    b: &Binding,
+    method: &str,
+) -> Result<Answered, Refusal> {
+    let reply = read_reply_head(server).map_err(|e| refuse(502, format!("{}: {e}", b.host)))?;
     if let Some(enc) = reply
         .encoding
         .as_deref()
@@ -414,7 +453,7 @@ fn direct(
         return Err(refuse(
             502,
             format!(
-                "{shown}: answer compressed ({}), so it can't be checked",
+                "answer compressed ({}), so it can't be checked",
                 escape(enc.as_bytes())
             ),
         ));
@@ -422,7 +461,7 @@ fn direct(
     let no_body =
         method == "HEAD" || reply.status / 100 == 1 || reply.status == 204 || reply.status == 304;
 
-    let mut out = Redact::new(&mut *guest, b.secret.as_bytes(), b.placeholder.as_bytes());
+    let mut out = Redact::new(guest, b.secret.as_bytes(), b.placeholder.as_bytes());
     let mut head = format!("{}\r\n", reply.line);
     for (name, value) in &reply.headers {
         let lower = name.to_ascii_lowercase();
@@ -439,37 +478,24 @@ fn direct(
     }
     // The body ends when the connection closes.
     head.push_str("Connection: close\r\n\r\n");
-    let up = (line.len() + head.len() + body.len()) as u64;
     let ok = out
         .feed(head.as_bytes())
         .and_then(|()| match (no_body, reply.chunked, reply.length) {
             (true, _, _) => Ok(()),
-            (_, true, _) => copy_chunked(&mut server, &mut out),
-            (_, _, Some(n)) => copy_some(&mut server, &mut out, Some(n)),
-            _ => copy_some(&mut server, &mut out, None),
+            (_, true, _) => copy_chunked(server, &mut out),
+            (_, _, Some(n)) => copy_some(server, &mut out, Some(n)),
+            _ => copy_some(server, &mut out, None),
         })
         .and_then(|()| out.finish());
-    let note = match out.removed {
-        0 => String::new(),
-        n => format!("; removed the secret from the answer {n} times"),
-    };
-    let cut = if ok.is_err() { "; cut short" } else { "" };
     let (tin, tout) = out.usage.totals();
-    let used = if tin + tout > 0 {
-        format!(", {} tokens in, {} out", tokens(tin), tokens(tout))
-    } else {
-        String::new()
-    };
-    Ok((
-        format!(
-            "{shown} ({addr}): {} up, {} down, {}{used}{cut}{note}",
-            size(up),
-            size(out.total),
-            reply.status
-        ),
+    Ok(Answered {
+        status: reply.status,
+        down: out.total,
         tin,
         tout,
-    ))
+        cut: ok.is_err(),
+        removed: out.removed,
+    })
 }
 
 /// Inside a Lazaret guest: the request goes, placeholder and all, to the outer machine's
@@ -836,6 +862,16 @@ mod tests {
             ),
             Some(403)
         );
+        // As long as "Bearer placeholder", but another key or another scheme.
+        let own = format!("Bearer {}", "x".repeat(29));
+        assert_eq!(code("/v1/m", &[("Authorization", &own)]), Some(403));
+        assert_eq!(
+            code(
+                "/v1/m",
+                &[("Authorization", "Basic  lazaret-anthropic-placeholder")]
+            ),
+            Some(403)
+        );
         assert_eq!(code("/v1/m", &[("x-api-key", "sk-own")]), Some(403));
         // The placeholder where the server could echo it back.
         assert_eq!(
@@ -900,6 +936,7 @@ mod tests {
             Some(&addr),
         );
         assert!(done.is_ok());
+        assert_eq!(bindings.buffered.load(Ordering::SeqCst), 0);
         let got = String::from_utf8(seen.join().unwrap()).unwrap();
         assert!(got.ends_with(std::str::from_utf8(body).unwrap()), "{got}");
         assert!(got.contains("Bearer sk-REAL-123"), "{got}");
@@ -916,6 +953,18 @@ mod tests {
         let removed = r.removed;
         assert_eq!(out, b"a <p> b <p> SEx<p>");
         assert_eq!(removed, 3);
+    }
+
+    #[test]
+    fn redaction_of_short_pieces() {
+        let mut out = Vec::new();
+        let mut r = Redact::new(&mut out, b"SECRET", b"<p>");
+        for piece in [&b"SECRE"[..], b"T", b" SE"] {
+            r.feed(piece).unwrap();
+        }
+        // A possible start held at the end still goes out.
+        r.finish().unwrap();
+        assert_eq!(out, b"<p> SE");
     }
 
     #[test]
@@ -944,6 +993,118 @@ mod tests {
     }
 
     #[test]
+    fn bound_hosts() {
+        let b = Bindings::new(vec![binding()], true, 0).unwrap();
+        assert!(b.bound("api.anthropic.com"));
+        assert!(!b.bound("anthropic.com") && !b.bound("claude-code"));
+    }
+
+    #[test]
+    fn one_request_per_connection() {
+        let bindings = Bindings::new(vec![binding()], true, 0).unwrap();
+        let (mut guest, _other) = UnixStream::pair().unwrap();
+        let headers = h(&[
+            ("Authorization", "Bearer lazaret-anthropic-placeholder"),
+            ("Content-Length", "2"),
+        ]);
+        let done = serve(
+            &mut guest,
+            b"{}GET /next".to_vec(),
+            "POST",
+            "/claude-code/v1/messages",
+            &headers,
+            &bindings,
+            Some("127.0.0.1:1"),
+        );
+        assert_eq!(done.err().map(|r| r.0), Some(400));
+        assert_eq!(bindings.buffered.load(Ordering::SeqCst), 0);
+    }
+
+    fn answered(reply: &[u8], method: &str) -> (Result<Answered, Refusal>, String) {
+        let mut out = Vec::new();
+        let a = answer(&mut &reply[..], &mut out, &binding(), method);
+        (a, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn answers() {
+        // The secret is removed, and nothing past the length is passed on.
+        let (a, out) = answered(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: keep-alive\r\n\r\nkey sk-REAL-123next",
+            "POST",
+        );
+        let a = a.unwrap();
+        assert_eq!(
+            out,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nkey lazaret-anthropic-placeholder"
+        );
+        assert_eq!(
+            (a.status, a.down, a.removed, a.cut),
+            (200, out.len() as u64, 1, false)
+        );
+        // Chunked, decoded.
+        let (a, out) = answered(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab \r\n0\r\n\r\n",
+            "POST",
+        );
+        assert!(!a.unwrap().cut);
+        assert_eq!(out, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nab ");
+        // No length: up to the end.
+        let (a, out) = answered(b"HTTP/1.1 200 OK\r\n\r\nall of it", "POST");
+        assert!(!a.unwrap().cut && out.ends_with("\r\n\r\nall of it"));
+        // Shorter than its length.
+        let (a, _) = answered(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort", "POST");
+        assert!(a.unwrap().cut);
+        // No body, whatever the server says.
+        for (reply, method) in [
+            (&b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"[..], "HEAD"),
+            (b"HTTP/1.1 103 Early Hints\r\n\r\nbody", "POST"),
+            (b"HTTP/1.1 204 No Content\r\n\r\nbody", "POST"),
+            (b"HTTP/1.1 304 Not Modified\r\n\r\nbody", "GET"),
+        ] {
+            let (a, out) = answered(reply, method);
+            assert!(!a.unwrap().cut);
+            assert!(
+                out.ends_with("Content-Length: 0\r\nConnection: close\r\n\r\n"),
+                "{out}"
+            );
+        }
+        // A compressed answer could hide the secret.
+        let (a, out) = answered(
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nxx",
+            "POST",
+        );
+        assert_eq!(a.err().map(|r| r.0), Some(502));
+        assert!(out.is_empty());
+        let (a, _) = answered(
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: Identity\r\n\r\nxx",
+            "POST",
+        );
+        assert!(a.is_ok());
+    }
+
+    struct Failing(io::ErrorKind);
+
+    impl Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+    }
+
+    #[test]
+    fn body_ends() {
+        let copy = |kind, limit| {
+            let mut out = Vec::new();
+            let mut r = Redact::new(&mut out, b"SECRET", b"<p>");
+            copy_some(&mut BufReader::new(Failing(kind)), &mut r, limit).is_ok()
+        };
+        // A TLS close without notice ends a body with no length, and only that.
+        assert!(copy(io::ErrorKind::UnexpectedEof, None));
+        assert!(!copy(io::ErrorKind::UnexpectedEof, Some(5)));
+        assert!(!copy(io::ErrorKind::ConnectionReset, None));
+    }
+
+    #[test]
     fn rate_cap() {
         let b = Bindings {
             per_minute: 2,
@@ -961,6 +1122,8 @@ mod tests {
         copy_chunked(&mut body, &mut r).unwrap();
         r.finish().unwrap();
         assert_eq!(out, b"ab <p>");
+        let mut r = Redact::new(Vec::new(), b"SECRET", b"<p>");
+        assert!(copy_chunked(&mut &b"2\r\nabX\r\n0\r\n\r\n"[..], &mut r).is_err());
     }
 
     #[test]
@@ -972,5 +1135,15 @@ mod tests {
         assert_eq!(head, b"rest");
         let mut bad = &b"HTTP/1.1 200 OK\r\nX: a\x1bb\r\n\r\n"[..];
         assert!(read_reply_head(&mut bad).is_err());
+        let mut head =
+            &b"HTTP/1.1 200 OK\r\ncontent-length: 12\r\nContent-Encoding: br\r\n\r\n"[..];
+        let reply = read_reply_head(&mut head).unwrap();
+        assert_eq!(reply.length, Some(12));
+        assert_eq!(reply.encoding.as_deref(), Some("br"));
+        assert!(!reply.chunked);
+        // Large heads pass, up to the limit.
+        let big = |n: usize| format!("HTTP/1.1 200 OK\r\nX: {}\r\n\r\n", "a".repeat(n));
+        assert!(read_reply_head(&mut big(8000).as_bytes()).is_ok());
+        assert!(read_reply_head(&mut big(MAX_HEAD).as_bytes()).is_err());
     }
 }

@@ -21,6 +21,10 @@ impl Hooks for Log {
     fn log(&self, line: &str) {
         self.0.lock().unwrap().push(line.to_string());
     }
+    fn ready(&self, map: usize) -> Result<(), String> {
+        self.log(&format!("map {map} ready"));
+        Ok(())
+    }
 }
 
 impl Log {
@@ -68,6 +72,7 @@ fn two_way() {
     fs::set_permissions(h.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     symlink("src/a.txt", h.join("link")).unwrap();
     fs::write(h.join("big"), vec![7u8; 300_000]).unwrap();
+    fs::write(h.join(".lazaret-tmp.half"), "our own temp file").unwrap();
 
     let (hs, gs) = UnixStream::pair().unwrap();
     let (hlog, glog) = (Log::default(), Log::default());
@@ -97,6 +102,8 @@ fn two_way() {
         fs::read(g.join("big")).is_ok_and(|b| b.len() == 300_000)
     });
     assert_eq!(fs::read_to_string(g.join("src/a.txt")).unwrap(), "hello");
+    wait_for("ready", || glog.has("map 0 ready"));
+    assert!(!g.join(".lazaret-tmp.half").exists());
     assert_eq!(
         fs::read_link(g.join("link")).unwrap(),
         Path::new("src/a.txt")
@@ -269,7 +276,7 @@ fn hostile_guest_stays_inside() {
         base: None,
         target: b"/etc".to_vec(),
     });
-    // Replacing the symlink's target directory contents via removal.
+    // A delete through the symlink leaves the file outside alone.
     fs::write(outside.join("keep"), "mine").unwrap();
     f.send(Msg::Remove {
         map: 0,
@@ -558,5 +565,6 @@ fn host_hears_whether_the_guest_mounted() {
         assert_eq!(*host_hooks.heard.lock().unwrap(), vec![refuse]);
         host.stop();
         guest.stop();
+        let _ = fs::remove_dir_all(&base);
     }
 }

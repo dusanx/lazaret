@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn own_addresses_are_refused() {
         assert!(is_own(Ipv4Addr::LOCALHOST.into()));
-        // A documentation address is never ours; without a default route it has no route.
+        // Not an address of this computer, whether or not there is a route to it.
         assert!(!is_own("192.0.2.1".parse().unwrap()));
     }
 

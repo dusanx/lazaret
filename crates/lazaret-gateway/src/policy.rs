@@ -317,5 +317,19 @@ mod tests {
         let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
         assert!(refused(format!("{{\"a\":{deep}}}").as_bytes()).contains("isn't JSON"));
         assert_eq!(Policy::default().check_body(b"not json"), None);
+        // Each list on its own still reads the body.
+        let only = |p: Policy| p.check_body(b"not json").is_some();
+        assert!(only(Policy {
+            refuse_fields: vec!["x".into()],
+            ..Policy::default()
+        }));
+        assert!(only(Policy {
+            tool_types: vec!["x".into()],
+            ..Policy::default()
+        }));
+        assert!(only(Policy {
+            source_types: vec!["x".into()],
+            ..Policy::default()
+        }));
     }
 }

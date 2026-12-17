@@ -215,6 +215,7 @@ mod tests {
         assert_eq!(connect("github.com:443"), Ok(("github.com".into(), 443)));
         assert_eq!(connect("GitHub.COM.:443"), Ok(("github.com".into(), 443)));
         assert_eq!(connect("1.2.3.4:22"), Ok(("1.2.3.4".into(), 22)));
+        assert_eq!(connect("a.com:65535"), Ok(("a.com".into(), 65535)));
         assert_eq!(
             connect("[2001:db8::1]:443"),
             Ok(("2001:db8::1".into(), 443))
@@ -224,6 +225,7 @@ mod tests {
             "github.com:0",
             "github.com:65536",
             "github.com:+443",
+            "github.com:000443",
             "git\u{1b}hub.com:443",
             "gíthub.com:443",
             "-a.com:443",
@@ -276,6 +278,8 @@ mod tests {
             Ok(("example.com".into(), 8080, "GET /?q=1 HTTP/1.1".into()))
         );
         assert!(head("https://example.com/").is_err());
+        assert!(head("httpx//example.com/").is_err());
+        assert!(head("http://a-b_c.example/").is_ok());
         assert!(head("http://user:pw@example.com/").is_err());
     }
 

@@ -6,6 +6,11 @@
   server, and drops anything the guest sends after it. Before, more requests could follow the
   first one to the same server, with a `Host` the firewall never checked. Chunked uploads over
   plain HTTP are refused. Reported by Marko Jokinen.
+- More tests for the gateway's checks, the redaction of answers and the sync scan, found by
+  breaking the code on purpose (mutation testing) and seeing which changes no test noticed.
+  Suggested by Marko Jokinen.
+- The credential endpoint's log line counted the answer's head in "up" instead of the
+  request's own.
 
 - The README no longer claims the TLS name check stops domain fronting. It doesn't: inside the
   encrypted connection a program can ask a shared CDN for another site. The docs now say so.
