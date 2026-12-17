@@ -44,12 +44,47 @@ use machine::{InitOptions, Machine};
 const DEFAULT_SESSION: &str = "main";
 const MACHINE_HELP: &str = "A name, or a directory path (./dir, /dir, ~/dir)";
 
+/// The main help, with the commands in groups (clap has no groups for them). A test checks
+/// that it lists every command with its own description.
+const HELP_TEMPLATE: &str = "\
+{about-with-newline}
+{usage-heading} {usage}
+
+Running a machine:
+  start   Run a machine in this terminal; Ctrl-C powers it off
+  attach  Terminal in a tmux session of a running machine (detach with Ctrl-b d)
+  shell   Plain shell in a running machine, like ssh
+  stop    Power a running machine off
+
+Machines:
+  init    Create a machine
+  list    List machines
+  status  Settings, disks and state of a machine
+  edit    Open machine.toml in $VISUAL or $EDITOR, then check it
+  clone   Copy a stopped machine: settings, firewall and disks (not held changes)
+  reset   Discard a machine's system changes (installed packages); /home is kept
+
+Held changes from synced folders:
+  held    List guest changes to protected paths, held for review
+  accept  Write held changes into the host folder
+  drop    Throw held changes away
+
+This computer:
+  check   Check that this computer can run machines and build the base image
+  setup   Get what machines need: the pinned hypervisor and kernel, and the base image
+
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+{options}{after-help}";
+
 #[derive(Parser)]
 #[command(
     name = "lazaret",
     version,
     about = "Run programs in a small VM; network, credentials and files cross only under control.\n\
-             Experimental."
+             Experimental.",
+    help_template = HELP_TEMPLATE
 )]
 struct Cli {
     #[command(subcommand)]
@@ -498,6 +533,15 @@ fn review(m: &Machine, items: &[String], accept: bool) -> Result<(), String> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn help_lists_every_command() {
+        for c in Cli::command().get_subcommands() {
+            let about = c.get_about().map(|a| a.to_string()).unwrap_or_default();
+            let line = format!("\n  {:<8}{about}\n", c.get_name());
+            assert_eq!(HELP_TEMPLATE.matches(&line).count(), 1, "{}", c.get_name());
+        }
+    }
 
     #[test]
     fn cli_is_consistent() {

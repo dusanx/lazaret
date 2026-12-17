@@ -1,7 +1,6 @@
 //! PID 1 inside the Lazaret guest: mounts the disks, switches to the overlay root, then
 //! serves terminal sessions and control messages over vsock until told to power off.
 
-mod changes;
 mod children;
 mod control;
 mod disks;
@@ -74,10 +73,6 @@ fn run() -> Res<()> {
     let system = disks::find_by_label("lazaret-system")?;
     let home = disks::find_by_label("lazaret-home")?;
     mounts::root(&base, &system, &home)?;
-    changes::summarize(
-        std::path::Path::new(mounts::LOWER),
-        std::path::Path::new(mounts::SYSTEM_UPPER),
-    );
     mounts::switch_root()?;
     if let Err(e) = user::ensure_home() {
         println!("lazaret-init: {e}");
