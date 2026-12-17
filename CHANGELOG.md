@@ -2,14 +2,18 @@
 
 ## Unreleased
 
+- The credential endpoint refuses paths that aren't plain: `..` and `.` parts, empty parts,
+  `%` escapes and unusual characters. Before, `GET /v1/models/../../...` passed the
+  `/v1/models` rule and went out with the real token, leaving it to the server how to read
+  the path. Reported by Marko Jokinen.
 - `lazaret clone SOURCE TARGET` copies a stopped machine: settings, firewall rules, the base and
   both disks (sparse). Names and paths both work.
-
 - More protected paths by default: besides `.git/config` and `.git/hooks`, guest changes to
   `.claude`, `.mcp.json`, `.vscode`, `.idea`, `.envrc`, `mise.toml`, `.pre-commit-config.yaml`
   and `lefthook.yml` are now held for review. Host tools run code from these by themselves, and
   your project folder is usually already trusted on the host. `protect = [...]` in a map
   replaces the list. This applies to existing maps too, unless they set `protect` themselves.
+  Suggested by Marko Jokinen.
 - `.git/commondir` is protected by default: git reads its config and hooks from the folder it
   names, so a guest could have run a command on the host through it. If a map sets `protect`
   itself, add `.git/commondir` to it, or use `protect-add` instead so new defaults reach it.

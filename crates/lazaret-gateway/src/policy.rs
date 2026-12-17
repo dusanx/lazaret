@@ -26,9 +26,29 @@ fn matches(pattern: &str, s: &str) -> bool {
     }
 }
 
+/// A path the server can't read differently than we do: '/'-separated names of letters,
+/// digits, '-', '_', '.' and '~', with no empty, "." or ".." names and no '%' escapes.
+fn plain_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    rest.is_empty()
+        || rest.split('/').all(|name| {
+            !name.is_empty()
+                && name != "."
+                && name != ".."
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c))
+        })
+}
+
 impl Policy {
     pub fn allows(&self, method: &str, target: &str) -> bool {
         let path = target.split('?').next().unwrap_or_default();
+        if !plain_path(path) {
+            return false;
+        }
         let request = format!("{method} {path}");
         self.paths.is_empty() || self.paths.iter().any(|p| matches(p, &request))
     }
@@ -168,6 +188,43 @@ mod tests {
         assert!(!p.allows("POST", "/v1//messages"));
         assert!(!p.allows("POST", "/v1/%6dessages"));
         assert!(Policy::default().allows("DELETE", "/anything"));
+    }
+
+    #[test]
+    fn only_plain_paths() {
+        let p = claude();
+        // What Claude Code sends still passes.
+        assert!(p.allows("GET", "/v1/models"));
+        assert!(p.allows("GET", "/v1/models?limit=1000&after_id=claude-x"));
+        assert!(p.allows("GET", "/v1/models/claude-opus-5-5"));
+        assert!(p.allows("GET", "/v1/models/claude-3.5~x_y"));
+        // Ways out of /v1/models, or names the server might read differently.
+        for bad in [
+            "/v1/models/../../v1/organizations",
+            "/v1/models/..",
+            "/v1/models/./x",
+            "/v1/models/%2e%2e/%2e%2e/x",
+            "/v1/models/%2E%2E/x",
+            "/v1/models%2f..%2f..%2fx",
+            "/v1/models/..%5c..%5cx",
+            "/v1/models/..\\..\\x",
+            "/v1/models//x",
+            "/v1/models/",
+            "/v1/models;x=1",
+            "/v1/models#x",
+            "/v1/models/a b",
+            "/v1/models/\u{e9}",
+            "v1/models",
+            "",
+        ] {
+            assert!(!p.allows("GET", bad), "{bad:?}");
+            assert!(
+                !Policy::default().allows("GET", bad),
+                "{bad:?} with no list"
+            );
+        }
+        // The query can't change the path, so it isn't checked here.
+        assert!(p.allows("GET", "/v1/models?x=../../y"));
     }
 
     #[test]

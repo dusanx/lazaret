@@ -114,8 +114,11 @@ API keys (`x-api-key`) aren't supported yet; the recipe is for `claude setup-tok
 
 What the gateway lets through to api.anthropic.com:
 
-- Only `POST /v1/messages`, `POST /v1/messages/count_tokens` and `GET /v1/models`. Files,
-  batches and everything else are refused.
+- Only `POST /v1/messages`, `POST /v1/messages/count_tokens` and `GET /v1/models` (with or
+  without a model name). Files, batches and everything else are refused.
+- Only plain paths: names of letters, digits, `-`, `_`, `.` and `~`. A path with `..` or `.`,
+  an empty part (`//`), a `%` escape or any other character is refused, so it can't be read
+  one way by the gateway and another way by the server.
 - No request that makes Anthropic's servers fetch a URL themselves: `mcp_servers`, the
   `web_fetch` server tool, server-side MCP tools, and images or documents with a `url`
   source. Those would carry data out without the gateway ever seeing the domain. Claude Code

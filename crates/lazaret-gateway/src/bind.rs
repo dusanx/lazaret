@@ -860,6 +860,9 @@ mod tests {
         );
         assert_eq!(code("/v1/m", &[]), None);
         assert_eq!(code("/v1/files", &[]), Some(403));
+        // A path that leaves the allowed ones once the server resolves it.
+        assert_eq!(code("/v1/m/../../v1/files", &[]), Some(403));
+        assert_eq!(code("/v1/m/%2e%2e/files", &[]), Some(403));
     }
 
     #[test]
