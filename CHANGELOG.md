@@ -6,6 +6,10 @@
   `%` escapes and unusual characters. Before, `GET /v1/models/../../...` passed the
   `/v1/models` rule and went out with the real token, leaving it to the server how to read
   the path. Reported by Marko Jokinen.
+- The credential endpoint allows only known tool types (Claude Code's own and `web_search`)
+  and image and document sources (`base64`, `text`, `content`), instead of refusing a list of
+  known bad ones. A server-side tool Anthropic adds later is refused until it is checked.
+  Reported by Marko Jokinen.
 - `lazaret clone SOURCE TARGET` copies a stopped machine: settings, firewall rules, the base and
   both disks (sparse). Names and paths both work.
 - More protected paths by default: besides `.git/config` and `.git/hooks`, guest changes to
@@ -30,7 +34,7 @@
   `--map` folders included; on a stopped one, `machine.toml`'s. Maps are called folders there
   too.
 - Quieter guest log: no complaints from KVM drivers the guest can't use, and routine init
-  lines are gone.
+  lines (including the credential setup) are gone.
 
 ## 0.1.0 - 2026-12-15
 

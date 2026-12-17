@@ -46,8 +46,6 @@ pub fn apply(items: Vec<SetupItem>) {
             println!("lazaret-init: setup: {e}");
         }
     }
-    let names: Vec<&str> = env.iter().map(|(n, _)| n.as_str()).collect();
-    println!("lazaret-init: setup: environment {}", names.join(" "));
     let _ = ENV.set(env);
 }
 
@@ -79,7 +77,6 @@ fn etc_file(dir: &str, file: &str, content: &[u8], mounted: &mut Vec<String>) ->
         .open(&target)
         .and_then(|mut f| f.write_all(content))
         .ctx(&format!("write {target}"))?;
-    println!("lazaret-init: setup: {target} (until power off)");
     Ok(())
 }
 
@@ -99,6 +96,5 @@ fn home_file(file: &str, content: &[u8]) -> Res<()> {
         .ctx(&format!("create {shown}"))?;
     fchown(&f, Some(user::UID), Some(user::GID)).ctx(&format!("chown {shown}"))?;
     f.write_all(content).ctx(&format!("write {shown}"))?;
-    println!("lazaret-init: setup: created {shown}");
     Ok(())
 }

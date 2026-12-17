@@ -26,7 +26,8 @@ pub struct Recipe {
     pub refuse: &'static [&'static str],
     pub paths: &'static [&'static str],
     pub refuse_fields: &'static [&'static str],
-    pub refuse_types: &'static [&'static str],
+    pub tool_types: &'static [&'static str],
+    pub source_types: &'static [&'static str],
     /// Session environment; {url} is the endpoint, {placeholder} the secret's placeholder.
     pub env: &'static [(&'static str, &'static str)],
     /// /etc/DIR/FILE for this boot only.
@@ -50,9 +51,13 @@ pub fn recipe(name: &str) -> Option<Recipe> {
                 "POST /v1/messages/count_tokens",
                 "GET /v1/models*",
             ],
-            // Each makes Anthropic's servers fetch a URL the request names.
+            // Makes Anthropic's servers fetch a URL the request names.
             refuse_fields: &["mcp_servers"],
-            refuse_types: &["web_fetch*", "mcp*", "url"],
+            // Claude Code's own tools, and its WebSearch (the search provider isn't a site
+            // the guest picks). Server tools that fetch, MCP and anything new are refused.
+            tool_types: &["custom", "web_search_*"],
+            // Local images and documents; a url source would be fetched by the servers.
+            source_types: &["base64", "text", "content"],
             env: &[
                 ("ANTHROPIC_BASE_URL", "{url}"),
                 ("CLAUDE_CODE_OAUTH_TOKEN", "{placeholder}"),
@@ -119,7 +124,8 @@ pub fn bindings(
             policy: Policy {
                 paths: strings(r.paths),
                 refuse_fields: strings(r.refuse_fields),
-                refuse_types: strings(r.refuse_types),
+                tool_types: strings(r.tool_types),
+                source_types: strings(r.source_types),
             },
         });
     }

@@ -119,10 +119,21 @@ What the gateway lets through to api.anthropic.com:
 - Only plain paths: names of letters, digits, `-`, `_`, `.` and `~`. A path with `..` or `.`,
   an empty part (`//`), a `%` escape or any other character is refused, so it can't be read
   one way by the gateway and another way by the server.
-- No request that makes Anthropic's servers fetch a URL themselves: `mcp_servers`, the
-  `web_fetch` server tool, server-side MCP tools, and images or documents with a `url`
-  source. Those would carry data out without the gateway ever seeing the domain. Claude Code
-  doesn't use them: its WebFetch runs in the guest and local images go as base64.
+- No request that makes Anthropic's servers fetch a URL themselves, which would carry data
+  out without the gateway ever seeing the domain. Where a request can ask for that, only
+  known types pass:
+  - Tools: Claude Code's own tools, and `web_search` (its WebSearch; the queries go to
+    Anthropic's search provider, not to a site the guest picks). Any other tool type is
+    refused: `web_fetch`, MCP toolsets, code execution, and server tools added later.
+  - Image and document sources: `base64`, `text` and `content`, as Claude Code sends local
+    files. A `url` source, a `file` source and anything new are refused, in messages, tool
+    results and documents alike.
+  - The `mcp_servers` field is refused. Other top-level fields aren't checked, so a future
+    option that makes the servers fetch something would pass until the recipe refuses it.
+
+  Claude Code works within this: its WebFetch runs in the guest, and local images go as
+  base64. A newer Claude Code that sends a type not on these lists has its requests refused,
+  with the type in the start terminal's log line, until the recipe adds it.
 
 ## How the gateway decides
 

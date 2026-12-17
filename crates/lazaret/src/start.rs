@@ -8,7 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -266,9 +266,10 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
 
         say("\nGuest log (kernel and init):");
         let done = Arc::new(AtomicBool::new(false));
+        let read = Arc::new(AtomicU64::new(0));
         let mut tail = Some({
-            let (log, done) = (m.serial_log(), Arc::clone(&done));
-            thread::spawn(move || tail_log(&log, &done))
+            let (log, done, read) = (m.serial_log(), Arc::clone(&done), Arc::clone(&read));
+            thread::spawn(move || tail_log(&log, &done, &read))
         });
         let ready = wait_ready(&mut child, &m.serial_log(), &stop_requests);
         let result = match ready {
@@ -296,10 +297,15 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
                         }
                     }
                 };
-                // Ready for attach and shell once every folder's first copy is in place.
+                // Ready for attach and shell once every folder's first copy is in place, and
+                // shown after the guest log so far.
                 let mut waiting = true;
+                let serial = m.serial_log();
                 let mut tick = || {
-                    if waiting && !sync::states(&rt).iter().any(|(_, s)| sync::copying(s)) {
+                    let shown =
+                        disk::apparent(&serial).is_none_or(|n| read.load(Ordering::SeqCst) >= n);
+                    if waiting && shown && !sync::states(&rt).iter().any(|(_, s)| sync::copying(s))
+                    {
                         waiting = false;
                         banner(m);
                     }
@@ -606,7 +612,8 @@ fn cmdline(nested: bool) -> String {
 /// A guest that never writes a newline must not make us buffer without limit.
 const MAX_LOG_LINE: usize = 64 << 10;
 
-fn tail_log(path: &Path, done: &AtomicBool) {
+/// `read` counts the bytes taken in; every whole line among them has been printed.
+fn tail_log(path: &Path, done: &AtomicBool, read: &AtomicU64) {
     let mut file = None;
     let mut pending = Vec::new();
     let mut buf = [0u8; 8192];
@@ -630,6 +637,7 @@ fn tail_log(path: &Path, done: &AtomicBool) {
                 print_raw(&crate::text::escape_log(&pending));
                 pending.clear();
             }
+            read.fetch_add(n as u64, Ordering::SeqCst);
             continue;
         }
         if done.load(Ordering::SeqCst) {

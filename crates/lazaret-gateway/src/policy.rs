@@ -1,7 +1,7 @@
 //! What a credential endpoint lets through: which requests, and what their JSON bodies may
 //! ask the service to do. A service that fetches URLs on its own (web fetch, MCP servers,
 //! URL image sources) would carry data past the firewall without the gateway seeing the
-//! domain.
+//! domain, so where a body can ask for that (tools, content sources) only known types pass.
 
 use std::fmt;
 
@@ -14,9 +14,11 @@ pub struct Policy {
     pub paths: Vec<String>,
     /// Top-level body fields refused.
     pub refuse_fields: Vec<String>,
-    /// Objects anywhere in the body whose "type" is one of these are refused; a trailing
-    /// '*' matches any rest.
-    pub refuse_types: Vec<String>,
+    /// If not empty, the only "type"s a tool in "tools" may have ("custom" also stands for
+    /// none); a trailing '*' matches any rest.
+    pub tool_types: Vec<String>,
+    /// If not empty, the only "type"s the "source" of a message's content block may have.
+    pub source_types: Vec<String>,
 }
 
 fn matches(pattern: &str, s: &str) -> bool {
@@ -54,7 +56,9 @@ impl Policy {
     }
 
     fn reads_bodies(&self) -> bool {
-        !self.refuse_fields.is_empty() || !self.refuse_types.is_empty()
+        !self.refuse_fields.is_empty()
+            || !self.tool_types.is_empty()
+            || !self.source_types.is_empty()
     }
 
     /// Why the body is refused, if it is.
@@ -76,19 +80,53 @@ impl Policy {
         {
             return Some(format!("the body asks for {f}"));
         }
-        let mut stack = vec![&value];
-        while let Some(v) = stack.pop() {
-            match v {
-                Value::Object(m) => {
-                    if let Some(Value::String(t)) = m.get("type")
-                        && self.refuse_types.iter().any(|p| matches(p, t))
-                    {
-                        return Some(format!("the body has a {} part", short(t)));
-                    }
-                    stack.extend(m.values());
+        if !self.tool_types.is_empty()
+            && let Some(tools) = top.get("tools")
+        {
+            let Value::Array(tools) = tools else {
+                return Some("its tools aren't a list".into());
+            };
+            for tool in tools {
+                let t = match tool.get("type") {
+                    None => "custom",
+                    Some(Value::String(t)) => t.as_str(),
+                    Some(_) => return Some("a tool's type isn't text".into()),
+                };
+                if !self.tool_types.iter().any(|p| matches(p, t)) {
+                    return Some(format!("the body has a {} tool", short(t)));
                 }
-                Value::Array(a) => stack.extend(a),
-                _ => {}
+            }
+        }
+        if !self.source_types.is_empty()
+            && let Some(messages) = top.get("messages")
+        {
+            // Content blocks: each message's content, and blocks inside those (tool results,
+            // documents made of content).
+            let mut blocks: Vec<&Value> = Vec::new();
+            if let Value::Array(messages) = messages {
+                for m in messages {
+                    if let Some(Value::Array(c)) = m.get("content") {
+                        blocks.extend(c);
+                    }
+                }
+            }
+            while let Some(block) = blocks.pop() {
+                if let Some(Value::Array(c)) = block.get("content") {
+                    blocks.extend(c);
+                }
+                let Some(source @ Value::Object(_)) = block.get("source") else {
+                    continue;
+                };
+                if let Some(Value::Array(c)) = source.get("content") {
+                    blocks.extend(c);
+                }
+                let t = match source.get("type") {
+                    Some(Value::String(t)) => t.as_str(),
+                    _ => return Some("a content source has no type".into()),
+                };
+                if !self.source_types.iter().any(|p| matches(p, t)) {
+                    return Some(format!("the body has a {} source", short(t)));
+                }
             }
         }
         None
@@ -172,7 +210,8 @@ mod tests {
                 "GET /v1/models*".into(),
             ],
             refuse_fields: vec!["mcp_servers".into()],
-            refuse_types: vec!["web_fetch*".into(), "mcp*".into(), "url".into()],
+            tool_types: vec!["custom".into(), "web_search_*".into()],
+            source_types: vec!["base64".into(), "text".into(), "content".into()],
         }
     }
 
@@ -230,20 +269,40 @@ mod tests {
     #[test]
     fn bodies() {
         let p = claude();
-        let ok = br#"{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"mcp_servers url web_fetch"}]}],"tools":[{"name":"Bash","input_schema":{}},{"type":"web_search_20250305","name":"web_search"}]}"#;
+        // What Claude Code sends: its own tools (no type, schemas full of "type"s, even a
+        // property called "source"), WebSearch, local images and documents, tool results.
+        let ok = br#"{"model":"m","system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral"}}],"thinking":{"type":"adaptive"},"tools":[{"name":"Bash","input_schema":{"type":"object","properties":{"source":{"type":"string"}}}},{"type":"custom","name":"X","input_schema":{}},{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":[{"type":"text","text":"mcp_servers url web_fetch"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}},{"type":"document","source":{"type":"text","media_type":"text/plain","data":"d"}},{"type":"document","source":{"type":"content","content":[{"type":"text","text":"t"}]}},{"type":"search_result","source":"https://x.example/","title":"t","content":[{"type":"text","text":"t"}]}]},{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"Bash","input":{"source":{"type":"url","url":"https://x.example/"}}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}]}]}"#;
         assert_eq!(p.check_body(ok), None);
         assert_eq!(p.check_body(b""), None);
         let refused = |body: &[u8]| p.check_body(body).unwrap_or_default();
         assert!(refused(br#"{"mcp_servers":[]}"#).contains("mcp_servers"));
-        assert!(
-            refused(br#"{"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}"#)
-                .contains("web_fetch")
-        );
-        assert!(refused(br#"{"tools":[{"type":"mcp_toolset"}]}"#).contains("mcp_toolset"));
+        // Tools: only the known types; a fetching tool, MCP, or one that doesn't exist yet.
+        for t in [
+            "web_fetch_20250910",
+            "mcp_toolset",
+            "code_execution_20250825",
+            "web_crawl_2027",
+        ] {
+            let body = format!(r#"{{"tools":[{{"type":"{t}","name":"n"}}]}}"#);
+            assert!(refused(body.as_bytes()).contains(t), "{t}");
+        }
+        assert!(refused(br#"{"tools":[{"type":1}]}"#).contains("isn't text"));
+        assert!(refused(br#"{"tools":{"type":"custom"}}"#).contains("aren't a list"));
+        // Sources: a url (or a file, or anything new) in a message, a tool result, or a
+        // document made of content.
         let image = br#"{"messages":[{"content":[{"type":"image","source":{"type":"url","url":"https://x.example/?d=1"}}]}]}"#;
-        assert!(refused(image).contains("url"));
+        assert!(refused(image).contains("url source"));
+        let pdf = br#"{"messages":[{"content":[{"type":"document","source":{"type":"file","file_id":"f"}}]}]}"#;
+        assert!(refused(pdf).contains("file source"));
+        let in_result = br#"{"messages":[{"content":[{"type":"tool_result","content":[{"type":"image","source":{"type":"url","url":"https://x.example/"}}]}]}]}"#;
+        assert!(refused(in_result).contains("url source"));
+        let in_doc = br#"{"messages":[{"content":[{"type":"document","source":{"type":"content","content":[{"type":"image","source":{"type":"url","url":"https://x.example/"}}]}}]}]}"#;
+        assert!(refused(in_doc).contains("url source"));
+        let untyped = br#"{"messages":[{"content":[{"type":"image","source":{"url":"https://x.example/"}}]}]}"#;
+        assert!(refused(untyped).contains("no type"));
         // Escapes are decoded before comparing.
-        assert!(refused(br#"{"mcp_servers":[]}"#).contains("mcp_servers"));
+        assert!(refused(br#"{"mcp\u005fservers":[]}"#).contains("mcp_servers"));
+        assert!(refused(br#"{"tools":[{"type":"web\u005ffetch_1"}]}"#).contains("web_fetch_1"));
         // Duplicate keys, in either order, and anything that isn't a JSON object.
         assert!(
             refused(br#"{"tools":[{"type":"custom","type":"web_fetch_1"}]}"#).contains("duplicate")
