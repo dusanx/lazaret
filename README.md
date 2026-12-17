@@ -145,7 +145,12 @@ lazaret status my-first-machine                        # running or not, setting
 lazaret list                                           # all machines
 lazaret attach my-first-machine [session]              # another tmux session than 'main'
 lazaret reset my-first-machine                         # throw away installed packages, keep /home
+lazaret clone my-first-machine ./experiment            # copy a stopped machine, disks included
 ```
+
+`clone` copies settings, firewall rules and disks (sparse, so only what is used), but not
+changes held for review. The clone has the same maps; a folder syncs with one running machine
+at a time.
 
 Sizes, in `machine.toml` and on the command line, are numbers of GB (1024³ bytes): `2`, `1.5`,
 `0.25`.
@@ -354,6 +359,7 @@ On the host:
 Roughly in this order, and changed by what real use asks for:
 
 - macOS on Apple Silicon.
+- Windows, most likely through WSL 2, which can give its Linux KVM (nested virtualization).
 - Copies of the downloads (hypervisor, kernel, Debian rootfs) in this project's releases, so
   `lazaret` doesn't depend on other projects keeping their files.
 - Our own kernel: smaller, with EROFS for the base and Landlock.

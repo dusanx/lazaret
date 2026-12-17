@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `lazaret clone SOURCE TARGET` copies a stopped machine: settings, firewall rules, the base and
+  both disks (sparse). Names and paths both work.
+
 - More protected paths by default: besides `.git/config` and `.git/hooks`, guest changes to
   `.claude`, `.mcp.json`, `.vscode`, `.idea`, `.envrc`, `mise.toml`, `.pre-commit-config.yaml`
   and `lefthook.yml` are now held for review. Host tools run code from these by themselves, and

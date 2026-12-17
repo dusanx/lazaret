@@ -322,6 +322,93 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
     Ok(())
 }
 
+/// Copies a stopped machine: settings, firewall, base and both disks (sparse). Not copied:
+/// swap and the maps disk (new each start), held changes, unsynced copies, logs.
+pub fn clone(src: &Machine, dst: &Machine) -> Result<(), String> {
+    let config = src.load()?;
+    let _src_lock = src.lock_stopped()?;
+    if dst.exists() {
+        return Err(format!("{} already exists", dst.display()));
+    }
+    if fs::read_dir(&dst.dir).is_ok_and(|mut d| d.next().is_some()) {
+        return Err(format!(
+            "{} is not empty; a clone needs a new or empty directory",
+            paths::tilde(&dst.dir)
+        ));
+    }
+    let disks = [src.base_disk(), src.system_disk(), src.home_disk()];
+    let needed: u64 = disks.iter().filter_map(|p| disk::allocated(p)).sum();
+    let mut existing = dst.dir.as_path();
+    while !existing.exists() {
+        existing = existing.parent().unwrap_or(Path::new("/"));
+    }
+    if let Ok(st) = rustix::fs::statvfs(existing) {
+        let free = st.f_bavail * st.f_frsize;
+        if needed > free {
+            return Err(format!(
+                "not enough space for the copy: it needs {}, {} has {} free",
+                Size(needed).human(),
+                paths::tilde(existing),
+                Size(free).human()
+            ));
+        }
+    }
+
+    fs::create_dir_all(&dst.dir).map_err(|e| format!("create {}: {e}", dst.dir.display()))?;
+    fs::set_permissions(&dst.dir, fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("chmod {}: {e}", dst.dir.display()))?;
+    let _dst_lock = dst.lock_stopped()?;
+    let files = ["system.base", "firewall.toml"];
+    let made = (|| {
+        for p in &disks {
+            let mode = fs::metadata(p)
+                .map_err(|e| format!("{}: {e}", p.display()))?
+                .permissions()
+                .mode()
+                & 0o777;
+            disk::copy_sparse(p, &dst.dir.join(p.file_name().unwrap_or_default()), mode)?;
+        }
+        for name in files {
+            let from = src.dir.join(name);
+            if from.exists() {
+                fs::copy(&from, dst.dir.join(name))
+                    .map_err(|e| format!("copy {}: {e}", from.display()))?;
+            }
+        }
+        // Written last: a machine exists once its settings file does.
+        fs::copy(src.config_path(), dst.config_path())
+            .map(|_| ())
+            .map_err(|e| format!("copy {}: {e}", src.config_path().display()))
+    })();
+    if let Err(e) = made {
+        // The folder was new or empty: remove what we made, so clone can run again.
+        for p in &disks {
+            let name = p.file_name().unwrap_or_default();
+            let _ = fs::remove_file(dst.dir.join(name));
+            let _ = fs::remove_file(dst.dir.join(name).with_extension("ext4.new"));
+        }
+        for name in files.iter().chain(&["machine.toml", "machine.lock"]) {
+            let _ = fs::remove_file(dst.dir.join(name));
+        }
+        let _ = fs::remove_dir(&dst.dir);
+        return Err(e);
+    }
+    if !dst.named {
+        remember(&dst.dir)?;
+    }
+    out!(
+        "Cloned {} into {} ({} copied).",
+        src.display(),
+        dst.display(),
+        Size(needed).human()
+    );
+    if !config.maps.is_empty() {
+        out!("It has the same maps: a folder syncs with one running machine at a time.");
+    }
+    out!("Start it with: lazaret start {}", dst.cli_arg());
+    Ok(())
+}
+
 /// Discards the system changes and moves the machine to the current base. Keeps /home.
 pub fn reset(m: &Machine) -> Result<(), String> {
     let config = m.load()?;
@@ -352,7 +439,7 @@ pub fn copy_base(m: &Machine, hash: &str) -> Result<(), String> {
             paths::tilde(&src)
         ));
     }
-    disk::copy_sparse(&src, &m.base_disk())?;
+    disk::copy_sparse(&src, &m.base_disk(), 0o444)?;
     fs::write(m.base_file(), format!("{hash}\n")).map_err(|e| e.to_string())
 }
 

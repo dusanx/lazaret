@@ -227,7 +227,7 @@ pub fn build() -> Result<(), String> {
         fs::create_dir_all(filed.parent().unwrap_or(Path::new(".")))
             .map_err(|e| format!("create {}: {e}", paths::tilde(&filed)))?;
         if fs::hard_link(&image, &tmp).is_err() {
-            disk::copy_sparse(&image, &tmp)?;
+            disk::copy_sparse(&image, &tmp, 0o444)?;
         }
         fs::rename(&tmp, &filed).map_err(|e| format!("file {}: {e}", paths::tilde(&filed)))?;
     }

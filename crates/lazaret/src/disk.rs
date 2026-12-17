@@ -63,8 +63,8 @@ pub fn create_swap(path: &Path, size: u64) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", tmp.display()))
 }
 
-/// Copies `src` to `dst` (read-only), skipping holes and zero blocks so the copy stays sparse.
-pub fn copy_sparse(src: &Path, dst: &Path) -> Result<(), String> {
+/// Copies `src` to `dst` with `mode`, skipping holes and zero blocks so the copy stays sparse.
+pub fn copy_sparse(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
     use rustix::fs::{SeekFrom, seek};
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     const CHUNK: usize = 64 << 10;
@@ -77,7 +77,7 @@ pub fn copy_sparse(src: &Path, dst: &Path) -> Result<(), String> {
     let to = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o444)
+        .mode(mode)
         .open(&tmp)
         .map_err(what)?;
     let result = (|| {
@@ -161,7 +161,7 @@ mod tests {
         f.write_all_at(&[0u8; 1 << 20], 8 << 20).unwrap();
         f.write_all_at(b"end", (64 << 20) - 3).unwrap();
         drop(f);
-        copy_sparse(&src, &dst).unwrap();
+        copy_sparse(&src, &dst, 0o444).unwrap();
         assert_eq!(fs::read(&src).unwrap(), fs::read(&dst).unwrap());
         assert!(allocated(&dst).unwrap() < 1 << 20);
         assert!(fs::metadata(&dst).unwrap().permissions().readonly());

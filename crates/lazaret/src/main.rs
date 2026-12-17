@@ -163,6 +163,13 @@ enum Cmd {
     },
     /// List machines
     List,
+    /// Copy a stopped machine: settings, firewall and disks (not held changes)
+    Clone {
+        /// The machine to copy: a name, or a path
+        source: String,
+        /// The new machine: a name, or a path
+        target: String,
+    },
     /// Get what machines need: the pinned hypervisor and kernel, and the base image
     Setup {
         /// Build the base image here even if there is one (to verify it, or to make your own)
@@ -285,6 +292,9 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
         },
         Cmd::List => machine::list().map(ok),
         Cmd::Reset { machine } => machine::reset(&Machine::resolve(&machine)?).map(ok),
+        Cmd::Clone { source, target } => {
+            machine::clone(&Machine::resolve(&source)?, &Machine::resolve(&target)?).map(ok)
+        }
     }
 }
 
