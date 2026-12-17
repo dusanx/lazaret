@@ -121,7 +121,7 @@ lazaret init my-first-machine      # a new machine, with its own copy of the bas
 lazaret start my-first-machine     # runs in this terminal and shows the guest log; Ctrl-C stops it
 ```
 
-The start takes about a second. Then, in another terminal:
+The start takes well under a second. Then, in another terminal:
 
 ```
 lazaret attach my-first-machine    # tmux session 'main'; detach with Ctrl-b d
@@ -147,6 +147,8 @@ lazaret attach my-first-machine [session]              # another tmux session th
 lazaret reset my-first-machine                         # throw away installed packages, keep /home
 lazaret clone my-first-machine ./experiment            # copy a stopped machine, disks included
 ```
+
+The default memory is 2 GB, or a quarter of the host's memory if that is less.
 
 `clone` copies settings, firewall rules and disks (sparse, so only what is used), but not
 changes held for review. The clone has the same maps; a folder syncs with one running machine
@@ -316,8 +318,12 @@ MB.
 | `swap.img` | swap, as big as the memory by default | new at every start |
 | `maps.ext4` | the guest's copy of the synced folders | new at every start |
 
-Each machine has its own copy of the base. Rebuilding the base doesn't change existing machines;
-`lazaret reset` moves a machine to the current one.
+Each machine has its own copy of the base, about 185 MB on disk, so a new machine takes about
+200 MB in all. Rebuilding the base doesn't change existing machines; `lazaret reset` moves a
+machine to the current one.
+
+Memory is also used only as needed: the host gives the guest memory as it touches it, up to the
+machine's memory setting, and gets it back when the machine stops.
 
 On the host:
 
