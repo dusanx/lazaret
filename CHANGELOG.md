@@ -1,20 +1,11 @@
 # Changes
 
-## Unreleased
+## 0.2.0 - 2026-12-19
 
-- Plain `http://` requests: the gateway now passes exactly one request and its body to the
-  server, and drops anything the guest sends after it. Before, more requests could follow the
-  first one to the same server, with a `Host` the firewall never checked. Chunked uploads over
-  plain HTTP are refused. Reported by Marko Jokinen.
-- More tests for the gateway's checks, the redaction of answers and the sync scan, found by
-  breaking the code on purpose (mutation testing) and seeing which changes no test noticed.
-  Suggested by Marko Jokinen.
-- The credential endpoint's log line counted the answer's head in "up" instead of the
-  request's own.
-
-- The README no longer claims the TLS name check stops domain fronting. It doesn't: inside the
-  encrypted connection a program can ask a shared CDN for another site. The docs now say so.
-  Reported by Marko Jokinen.
+Upgrading from 0.1.0: no reset and no new base image are needed, and machines keep working as
+they are. Expect held changes you didn't see before, for `.claude`, `.vscode` and the other
+newly protected paths (`lazaret held`). A map that sets `protect = [...]` itself should add
+`.git/commondir` to it, or switch to `protect-add`.
 
 - The credential endpoint refuses paths that aren't plain: `..` and `.` parts, empty parts,
   `%` escapes and unusual characters. Before, `GET /v1/models/../../...` passed the
@@ -24,20 +15,24 @@
   and image and document sources (`base64`, `text`, `content`), instead of refusing a list of
   known bad ones. A server-side tool Anthropic adds later is refused until it is checked.
   Reported by Marko Jokinen.
-- `lazaret clone SOURCE TARGET` copies a stopped machine: settings, firewall rules, the base and
-  both disks (sparse). Names and paths both work.
+- Plain `http://` requests: the gateway now passes exactly one request and its body to the
+  server, and drops anything the guest sends after it. Before, more requests could follow the
+  first one to the same server, with a `Host` the firewall never checked. Chunked uploads over
+  plain HTTP are refused. Reported by Marko Jokinen.
+- `.git/commondir` is protected by default: git reads its config and hooks from the folder it
+  names, so a guest could have run a command on the host through it. If a map sets `protect`
+  itself, add `.git/commondir` to it, or use `protect-add` instead so new defaults reach it.
 - More protected paths by default: besides `.git/config` and `.git/hooks`, guest changes to
   `.claude`, `.mcp.json`, `.vscode`, `.idea`, `.envrc`, `mise.toml`, `.pre-commit-config.yaml`
   and `lefthook.yml` are now held for review. Host tools run code from these by themselves, and
   your project folder is usually already trusted on the host. `protect = [...]` in a map
   replaces the list. This applies to existing maps too, unless they set `protect` themselves.
   Suggested by Marko Jokinen.
-- `.git/commondir` is protected by default: git reads its config and hooks from the folder it
-  names, so a guest could have run a command on the host through it. If a map sets `protect`
-  itself, add `.git/commondir` to it, or use `protect-add` instead so new defaults reach it.
 - `protect-add` and `protect-remove` in a map add to or take from the default list, so the
   rest of it still follows new versions. `machine.toml` no longer copies the list into its
   comments, where it would go stale.
+- `lazaret clone SOURCE TARGET` copies a stopped machine: settings, firewall rules, the base and
+  both disks (sparse). Names and paths both work.
 - `lazaret start` output follows what happens: this run's settings in the same layout as
   `lazaret status` (now with credentials, and folders with the paths each protects), then the
   guest log, then "is running" with the commands to use, once every folder's first copy is in
@@ -47,8 +42,17 @@
 - `lazaret status` on a running machine shows that run's settings and folders, flags and
   `--map` folders included; on a stopped one, `machine.toml`'s. Maps are called folders there
   too.
+- `lazaret --help` groups the commands by what they are for.
 - Quieter guest log: no complaints from KVM drivers the guest can't use, and routine init
   lines (including the credential setup) are gone.
+- The README no longer claims the TLS name check stops domain fronting. It doesn't: inside the
+  encrypted connection a program can ask a shared CDN for another site. The docs now say so.
+  Reported by Marko Jokinen.
+- More tests for the gateway's checks, the redaction of answers and the sync scan, found by
+  breaking the code on purpose (mutation testing) and seeing which changes no test noticed.
+  Suggested by Marko Jokinen.
+- The credential endpoint's log line counted the answer's head in "up" instead of the
+  request's own.
 
 ## 0.1.0 - 2026-12-15
 

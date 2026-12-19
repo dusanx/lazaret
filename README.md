@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="doc/logo.svg" alt="Lazaret logo: a lighthouse in a shield" width="180">
+  <img src="doc/logo.svg" alt="Lazaret logo: a lighthouse in a shield" width="100">
 </p>
 
 # Lazaret
@@ -8,21 +8,18 @@ Lazaret is a sandbox for coding agents like Claude Code, and for anything else y
 not run directly on your machine. Programs run inside a small Linux VM, and Lazaret controls
 what crosses the boundary: network, credentials and files.
 
+https://github.com/user-attachments/assets/5f10fa5a-dff7-4139-9385-b262d16343d4
+
+<p align="center"><em>Programs inside the VM reach only what you allow.</em></p>
+
 The name comes from the lazaretto, the harbour quarantine station where ships and cargo were
 held and inspected before anything entered port. The VM is the quarantine, and what leaves it
 is inspected.
 
 > **Status: early, but in daily use.** The author runs Claude Code in it every day: terminals,
-> synced folders, ports, the network gateway and its firewall all work, and the agent's token
-> stays out of the VM ([Credentials](#credentials)). Expect the machine folder layout to
-> change. Synced folders also sync deletes, so keep your own backups of the folders you sync.
-
-<p align="center">
-  <img src="doc/dialog.png" alt="Lazaret asking whether a machine may reach deb.debian.org"
-       width="620">
-</p>
-
-<p align="center"><em>Programs inside the VM reach only what you allow.</em></p>
+> synced folders, ports, the network gateway and its firewall all work, and the agent's token,
+> once bound, stays out of the VM ([Credentials](#credentials)). Expect the machine folder layout
+> to change. Synced folders also sync deletes, so keep your own backups of the folders you sync.
 
 ## What works today
 
@@ -33,14 +30,17 @@ is inspected.
 - Programs run as a normal user (`user`) with passwordless `sudo`. Root inside the VM is not a
   security boundary; the VM is.
 - Terminals from the host: `lazaret attach` (tmux, survives disconnects) and `lazaret shell`.
+  They go over vsock: the guest has no SSH server and no service manager, and when idle it runs
+  only Lazaret's init and your sessions.
 - Network through a gateway on the host. Tools that use `http_proxy`/`https_proxy` (apt, curl,
   pip, npm, cargo, git over https) work. The gateway looks up domains itself, refuses loopback,
   private and link-local addresses (your LAN, your host, cloud metadata), and logs every
   connection. Each machine's `firewall.toml` decides which domains the guest may reach, and asks
   you about the rest. Tools that ignore the proxy have no way out, except ssh and other plain
   TCP through a proxy command (see [Network](#network)).
-- The agent's token kept out of the VM (Claude Code for now). The guest gets a
-  placeholder, and the gateway adds the real token on the way to the one service it is for.
+- The agent's token kept out of the VM, once you bind it (Claude Code for now). The guest gets a
+  placeholder, and the gateway adds the real token on the way to the one service it is for. It
+  logs each request with its token count.
 - Host folders synced into the guest, both ways. Guest changes to files that would run code on
   the host, like `.git/hooks` or `.claude/settings.json`, are held until you review them.
 - Guest terminal output is filtered. Colours and cursor movement pass; notifications, links,
@@ -52,8 +52,9 @@ is inspected.
   your computer can. The guest can't use this to reach the host.
 - VMs inside a machine: `nested = true` in `machine.toml` gives the guest `/dev/kvm` (for
   `user` too, through the `kvm` group). Off by default: it gives the guest more of the host's
-  KVM code to attack. The host needs nested KVM on (`/sys/module/kvm_intel/parameters/nested`).
-  Machines inside it reach the network through its gateway, so the host's firewall still decides.
+  KVM code to attack. The host needs nested KVM on (`/sys/module/kvm_intel/parameters/nested`,
+  or `kvm_amd` on AMD). Machines inside it reach the network through its gateway, so the host's
+  firewall still decides.
 - Locales: `C.UTF-8` by default, `en_US.UTF-8` is ready too. `sudo update-locale LANG=...`
   sets the default for new sessions, `sudo dpkg-reconfigure locales` adds others.
 - Copying in tmux reaches the host clipboard (OSC 52), as it does over ssh. The guest can set
@@ -68,8 +69,8 @@ is inspected.
 
 - **No network card.** All traffic goes through a gateway on the host, which decides by domain
   what is allowed.
-- **Credentials stay out of the VM.** The gateway adds them to requests on the way out, only for
-  the host they belong to (Claude Code's token today).
+- **Bound credentials stay out of the VM.** The gateway adds them to requests on the way out,
+  only for the host they belong to (Claude Code's token today).
 - **Synced folders, not shared ones.** The guest works on its own copy. Its writes can't escape
   the folder, and files that run code on the host are held for review.
 - **Decisions only on the host.** Nothing the guest prints can approve anything.
@@ -203,6 +204,7 @@ while it is ticked). It adds `this-run = "allow"` (or `"deny"`) to the file, and
 listed gets that answer, each still added as a "this run" line. It covers everything in the
 machine, not just one program. Delete the line to be asked again; it is removed with the other
 "this run" lines.
+
 With no answer, the connection is refused and a 5-minute deny is added, marked `# no answer`.
 Edit that line to decide the domain for good.
 
@@ -211,6 +213,13 @@ it. The window needs GTK 4 for Python (`python3-gi` and GTK 4's introspection da
 it, Lazaret uses `zenity`. Buttons and keys count only after a second, and Enter or Space never
 answer, so typing elsewhere can't answer by accident. `LAZARET_DIALOG=gtk` or `zenity` picks
 one, `0` turns the window off. For window rules, the window's app id is `org.lazaret.Question`.
+
+<p align="center">
+  <img src="doc/dialog.png" alt="Lazaret asking whether a machine may reach deb.debian.org"
+       width="620">
+</p>
+
+<p align="center"><em>The same question as a window: one click, or one key.</em></p>
 
 Questions never appear in `attach` or `shell`, where the guest could print a fake one. With
 neither a terminal nor a window to ask in, domains with no rule are refused.
@@ -252,7 +261,8 @@ claude-code = "anthropic"
 
 Lazaret then sets up the guest for Claude Code by itself. It keeps the token from being copied
 out, not from being used while the machine runs: anything in the guest can send requests
-through the endpoint, so the gateway limits what they may ask for and logs each one.
+through the endpoint, so the gateway limits what they may ask for and logs each one with its
+token count. When the machine stops, it prints the totals for the run.
 [doc/credentials.md](doc/credentials.md) has the setup step by step, what changes inside
 Claude Code, and what the gateway refuses.
 
