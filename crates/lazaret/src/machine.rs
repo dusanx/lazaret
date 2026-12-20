@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{FlockOperation, flock};
 
-use crate::config::{Config, Disks, Size};
+use crate::config::{Config, Disks, MIN_DISK, Size};
 use crate::{cache, disk, host, maps, paths};
 
 pub const MAX_NAME: usize = 64;
@@ -219,7 +219,7 @@ impl Machine {
     }
 
     /// Takes the lock for a change that needs the machine stopped.
-    fn lock_stopped(&self) -> Result<Lock, String> {
+    pub fn lock_stopped(&self) -> Result<Lock, String> {
         self.lock()?.ok_or_else(|| {
             format!(
                 "{} is running; stop it first (lazaret stop {})",
@@ -251,12 +251,17 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
     crate::base::ensure()?;
     let base = crate::base::wanted()?;
     let memory = opts.memory.unwrap_or_else(host::default_memory);
+    let system = opts.system.unwrap_or(Size(32 << 30));
+    let home = opts.home.unwrap_or(Size(32 << 30));
+    if system < MIN_DISK || home < MIN_DISK {
+        return Err(format!("disks must be at least {MIN_DISK}"));
+    }
     let config = Config {
         cpus: opts.cpus.unwrap_or_else(host::default_cpus),
         memory,
         disks: Disks {
-            system: opts.system.unwrap_or(Size(32 << 30)),
-            home: opts.home.unwrap_or(Size(32 << 30)),
+            old_system: None,
+            old_home: None,
             swap: opts.swap.unwrap_or(memory),
         },
         clipboard: true,
@@ -276,8 +281,8 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
         .map_err(|e| format!("chmod {}: {e}", m.dir.display()))?;
     let _lock = m.lock_stopped()?;
     let made = (|| {
-        disk::create_ext4(&m.system_disk(), config.disks.system.0, "lazaret-system")?;
-        disk::create_ext4(&m.home_disk(), config.disks.home.0, "lazaret-home")?;
+        disk::create_ext4(&m.system_disk(), system.0, "lazaret-system")?;
+        disk::create_ext4(&m.home_disk(), home.0, "lazaret-home")?;
         copy_base(m, &base)?;
         m.ensure_firewall()?;
         // Written last: a machine exists once its settings file does.
@@ -314,8 +319,8 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
         m.display(),
         config.cpus,
         config.memory,
-        config.disks.system,
-        config.disks.home
+        system,
+        home
     );
     out!("Settings: {}", paths::tilde(&m.config_path()));
     out!("Start it with: lazaret start {}", m.cli_arg());
@@ -411,11 +416,12 @@ pub fn clone(src: &Machine, dst: &Machine) -> Result<(), String> {
 
 /// Discards the system changes and moves the machine to the current base. Keeps /home.
 pub fn reset(m: &Machine) -> Result<(), String> {
-    let config = m.load()?;
+    m.load()?;
     let _lock = m.lock_stopped()?;
     crate::base::ensure()?;
     let base = crate::base::wanted()?;
-    disk::create_ext4(&m.system_disk(), config.disks.system.0, "lazaret-system")?;
+    let size = disk::apparent(&m.system_disk()).unwrap_or(32 << 30);
+    disk::create_ext4(&m.system_disk(), size, "lazaret-system")?;
     copy_base(m, &base)?;
     out!(
         "Discarded the system changes of {} (installed packages, edits outside /home).",

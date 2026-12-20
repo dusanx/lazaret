@@ -1,5 +1,16 @@
 # Changes
 
+## Unreleased
+
+- `lazaret resize MACHINE DISK GB` grows or shrinks a stopped machine's system or home disk;
+  without a disk and size it lists both, with the space they use and the smallest size each
+  can take. Growing is quick. Shrinking copies everything into a new disk and asks first; the
+  old disk stays until the copy is checked. A short boot of the machine does the work, so the
+  host still never reads the disks.
+- `system-gb` and `home-gb` are no longer in `machine.toml`: the disks keep their own sizes,
+  set by `init --system-gb/--home-gb` and changed with `resize`. Older files still work; `start`
+  says once per start that the two lines are ignored. `reset` keeps the system disk's size.
+
 ## 0.2.0 - 2026-12-19
 
 Upgrading from 0.1.0: no reset and no new base image are needed, and machines keep working as

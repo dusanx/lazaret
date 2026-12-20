@@ -25,6 +25,7 @@ mod initramfs;
 mod machine;
 mod maps;
 mod paths;
+mod resize;
 mod secrets;
 mod start;
 mod sync;
@@ -63,6 +64,7 @@ Machines:
   edit    Open machine.toml in $VISUAL or $EDITOR, then check it
   clone   Copy a stopped machine: settings, firewall and disks (not held changes)
   reset   Discard a machine's system changes (installed packages); /home is kept
+  resize  Grow or shrink a stopped machine's system or home disk; without a size, list them
 
 Held changes from synced folders:
   held    List guest changes to protected paths, held for review
@@ -225,6 +227,16 @@ enum Cmd {
         #[arg(help = MACHINE_HELP)]
         machine: String,
     },
+    /// Grow or shrink a stopped machine's system or home disk; without a size, list them
+    Resize {
+        #[arg(help = MACHINE_HELP)]
+        machine: String,
+        #[arg(value_parser = ["system", "home"], requires = "gb")]
+        disk: Option<String>,
+        /// The new size in GB, like 64 or 0.5
+        #[arg(requires = "disk")]
+        gb: Option<Size>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -329,6 +341,14 @@ fn run(cmd: Cmd) -> Result<ExitCode, String> {
         Cmd::Reset { machine } => machine::reset(&Machine::resolve(&machine)?).map(ok),
         Cmd::Clone { source, target } => {
             machine::clone(&Machine::resolve(&source)?, &Machine::resolve(&target)?).map(ok)
+        }
+        Cmd::Resize { machine, disk, gb } => {
+            let m = Machine::resolve(&machine)?;
+            match (disk, gb) {
+                (Some(disk), Some(gb)) => resize::resize(&m, &disk, gb),
+                _ => resize::list(&m),
+            }
+            .map(ok)
         }
     }
 }

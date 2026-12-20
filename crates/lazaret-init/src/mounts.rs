@@ -57,8 +57,6 @@ pub fn early() -> Res<()> {
 /// Builds the new root: read-only base under the kept system layer (overlay), home on its
 /// own disk.
 pub fn root(base: &Path, system: &Path, home: &Path) -> Res<()> {
-    // noload: never replay a journal on the read-only base.
-    mount_fs(base, LOWER, "ext4", MountFlags::RDONLY, Some(c"noload"))?;
     // discard: space freed in the guest is freed in the host's sparse disk file too.
     mount_fs(
         system,
@@ -67,6 +65,27 @@ pub fn root(base: &Path, system: &Path, home: &Path) -> Res<()> {
         MountFlags::empty(),
         Some(c"discard"),
     )?;
+    overlay(base)?;
+    mount_fs(
+        home,
+        &format!("{NEWROOT}/home"),
+        "ext4",
+        MountFlags::NOSUID | MountFlags::NODEV,
+        Some(c"discard"),
+    )?;
+    Ok(())
+}
+
+/// A root for one-off tasks: the base under a throwaway layer in memory.
+pub fn scratch_root(base: &Path) -> Res<()> {
+    mount_fs("tmpfs", "/system", "tmpfs", MountFlags::empty(), None)?;
+    overlay(base)
+}
+
+/// The base, read-only, under the layer in /system.
+fn overlay(base: &Path) -> Res<()> {
+    // noload: never replay a journal on the read-only base.
+    mount_fs(base, LOWER, "ext4", MountFlags::RDONLY, Some(c"noload"))?;
     for dir in [SYSTEM_UPPER, "/system/work"] {
         fs::create_dir_all(dir).ctx(&format!("create {dir}"))?;
     }
@@ -76,15 +95,16 @@ pub fn root(base: &Path, system: &Path, home: &Path) -> Res<()> {
         "overlay",
         MountFlags::empty(),
         Some(OVERLAY_OPTIONS),
-    )?;
-    mount_fs(
-        home,
-        &format!("{NEWROOT}/home"),
-        "ext4",
-        MountFlags::NOSUID | MountFlags::NODEV,
-        Some(c"discard"),
-    )?;
-    Ok(())
+    )
+}
+
+/// Mounts an ext4 disk for a task: nothing on it runs.
+pub fn task_disk(dev: &Path, target: &str, read_only: bool) -> Res<()> {
+    let mut flags = MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
+    if read_only {
+        flags |= MountFlags::RDONLY;
+    }
+    mount_fs(dev, target, "ext4", flags, None)
 }
 
 /// Moves the early mounts into the new root, adds the runtime mounts and makes it `/`.

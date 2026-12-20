@@ -147,6 +147,7 @@ lazaret list                                           # all machines
 lazaret attach my-first-machine [session]              # another tmux session than 'main'
 lazaret reset my-first-machine                         # throw away installed packages, keep /home
 lazaret clone my-first-machine ./experiment            # copy a stopped machine, disks included
+lazaret resize my-first-machine home 64                # grow or shrink a disk; no size: list them
 ```
 
 The default memory is 2 GB, or a quarter of the host's memory if that is less.
@@ -325,6 +326,12 @@ syncs none.
 Every disk is a plain ext4 image file. The files are sparse: they take only the space that is
 used, and space freed in the guest goes back to the host. A new machine's 32 GB disks take a few
 MB.
+
+`lazaret resize` changes the size of a stopped machine's system or home disk. Growing is quick.
+Shrinking copies everything into a new, smaller disk, asks first, and checks there is room on
+the host; until the copy is done and checked, the old disk stays as it was. Without a size, it
+lists both disks with the space they use and the smallest size each can take. Either way a
+short boot of the machine does the work, so the host never reads the disks itself.
 
 | Disk | In the guest | Kept |
 | --- | --- | --- |

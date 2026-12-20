@@ -19,14 +19,14 @@ use signal_hook::iterator::Signals;
 
 use crate::cache::{self, Runtime};
 use crate::config::{PortMap, Size};
-use crate::machine::Machine;
+use crate::machine::{Lock, Machine};
 use crate::maps::{self, Active};
 use crate::{control, disk, host, paths, sync};
 use lazaret_gateway::firewall::Firewall;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL: Duration = Duration::from_millis(100);
+pub const POLL: Duration = Duration::from_millis(100);
 const READY_LINE: &str = "lazaret-init: ready";
 /// Sparse: costs only what the synced folders use.
 const MAPS_DISK_SIZE: u64 = 64 << 30;
@@ -95,6 +95,13 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
     })?;
     let _map_locks = maps::lock(m, &active)?;
     step(&format!("Starting {}", m.short_name()));
+    if config.disks.old_system.is_some() || config.disks.old_home.is_some() {
+        say(&format!(
+            "Note: system-gb and home-gb in machine.toml are no longer used; the disks keep \
+             their sizes.\nTo see or change them: lazaret resize {}",
+            m.cli_arg()
+        ));
+    }
     let base = m.base_disk();
     if !base.is_file() {
         let hash = m.base()?;
@@ -188,8 +195,6 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
             disk::create_ext4(&m.maps_disk(), MAPS_DISK_SIZE, "lazaret-maps")?;
         }
         let _ = fs::remove_file(m.serial_log());
-        let vmm_log =
-            File::create(m.vmm_log()).map_err(|e| format!("{}: {e}", m.vmm_log().display()))?;
 
         let terminal = crate::ask::interactive();
         let dialog = crate::ask::dialog();
@@ -218,23 +223,15 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
         }
         let stop_requests = stop_signals()?;
 
-        let mut cmd = Command::new(&runtime.hypervisor);
-        crate::secrets::scrub(&mut cmd);
-        cmd.arg("--kernel")
-            .arg(&runtime.kernel)
-            .arg("--initramfs")
-            .arg(&runtime.initramfs)
-            .args(["--cmdline", &cmdline(config.nested)])
-            .args([
-                "--cpus",
-                &format!(
-                    "boot={},nested={}",
-                    config.cpus,
-                    if config.nested { "on" } else { "off" }
-                ),
-            ])
-            .args(["--memory", &format!("size={}M", config.memory.0 >> 20)])
-            .arg("--disk")
+        let mut cmd = hypervisor(
+            m,
+            &runtime,
+            &cmdline(config.nested),
+            config.cpus,
+            config.memory,
+            config.nested,
+        )?;
+        cmd.arg("--disk")
             .arg(disk_arg(&base, ",readonly=on,sparse=off"))
             .arg(disk_arg(&m.system_disk(), ""))
             .arg(disk_arg(&m.home_disk(), ""));
@@ -245,22 +242,8 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
             cmd.arg(disk_arg(&m.maps_disk(), ""));
         }
         cmd.arg("--vsock")
-            .arg(format!("cid=3,socket={}", socket.display()))
-            .arg("--serial")
-            .arg(format!("file={}", m.serial_log().display()))
-            .args(["--console", "off"])
-            .stdin(Stdio::null())
-            .stdout(vmm_log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(vmm_log)
-            // Its own process group: Ctrl-C reaches only us, and we shut the guest down.
-            .process_group(0);
-        // The hypervisor inherits the lock, so the machine counts as running as long as the
-        // VM does, even if this process is killed.
-        fcntl_setfd(lock.0.as_fd(), FdFlags::empty()).map_err(|e| format!("lock: {e}"))?;
-        let spawned = cmd.spawn();
-        let _ = fcntl_setfd(lock.0.as_fd(), FdFlags::CLOEXEC);
-        let mut child =
-            spawned.map_err(|e| format!("start {}: {e}", runtime.hypervisor.display()))?;
+            .arg(format!("cid=3,socket={}", socket.display()));
+        let mut child = spawn(cmd, &lock)?;
         let _ = fs::write(rt.join("vm.pid"), format!("{}\n", child.id()));
         let started = Instant::now();
 
@@ -387,6 +370,49 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
     result
 }
 
+/// The hypervisor with what every boot of `m` has: kernel, init, CPUs, memory, serial log.
+pub fn hypervisor(
+    m: &Machine,
+    runtime: &Runtime,
+    cmdline: &str,
+    cpus: u32,
+    memory: Size,
+    nested: bool,
+) -> Result<Command, String> {
+    let vmm_log =
+        File::create(m.vmm_log()).map_err(|e| format!("{}: {e}", m.vmm_log().display()))?;
+    let mut cmd = Command::new(&runtime.hypervisor);
+    crate::secrets::scrub(&mut cmd);
+    cmd.arg("--kernel")
+        .arg(&runtime.kernel)
+        .arg("--initramfs")
+        .arg(&runtime.initramfs)
+        .args(["--cmdline", cmdline])
+        .args([
+            "--cpus",
+            &format!("boot={cpus},nested={}", if nested { "on" } else { "off" }),
+        ])
+        .args(["--memory", &format!("size={}M", memory.0 >> 20)])
+        .arg("--serial")
+        .arg(format!("file={}", m.serial_log().display()))
+        .args(["--console", "off"])
+        .stdin(Stdio::null())
+        .stdout(vmm_log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(vmm_log)
+        // Its own process group: Ctrl-C reaches only us, and we shut the guest down.
+        .process_group(0);
+    Ok(cmd)
+}
+
+/// Starts the hypervisor. It inherits the lock, so the machine counts as running as long as
+/// the VM does, even if this process is killed.
+pub fn spawn(mut cmd: Command, lock: &Lock) -> Result<Child, String> {
+    fcntl_setfd(lock.0.as_fd(), FdFlags::empty()).map_err(|e| format!("lock: {e}"))?;
+    let spawned = cmd.spawn();
+    let _ = fcntl_setfd(lock.0.as_fd(), FdFlags::CLOEXEC);
+    spawned.map_err(|e| format!("start {}: {e}", cmd.get_program().display()))
+}
+
 /// The gateway and sync hold several descriptors per guest connection; the usual soft limit
 /// of 1024 is low for that.
 fn raise_open_files() {
@@ -455,12 +481,12 @@ fn protected_lines(patterns: &[String], width: usize) -> Vec<String> {
     lines
 }
 
-fn disk_arg(path: &Path, extra: &str) -> String {
+pub fn disk_arg(path: &Path, extra: &str) -> String {
     format!("path={}{extra},image_type=raw", path.display())
 }
 
 /// A message for each SIGINT, SIGTERM or SIGHUP.
-fn stop_signals() -> Result<Receiver<()>, String> {
+pub fn stop_signals() -> Result<Receiver<()>, String> {
     let mut signals =
         Signals::new([SIGINT, SIGTERM, SIGHUP]).map_err(|e| format!("signal handling: {e}"))?;
     let (tx, rx) = mpsc::channel();
@@ -588,7 +614,7 @@ fn end_tail(done: &AtomicBool, tail: &mut Option<JoinHandle<()>>) {
 
 /// Kernel command line. Skips the KVM drivers the guest can't use, which only complain:
 /// both without nested KVM, the other vendor's with it.
-fn cmdline(nested: bool) -> String {
+pub fn cmdline(nested: bool) -> String {
     let cpu = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let has = |flag: &str| {
         cpu.lines()
@@ -674,7 +700,7 @@ fn clear_dir(dir: &PathBuf) {
     }
 }
 
-fn step(msg: &str) {
+pub fn step(msg: &str) {
     say(&format!("\x1b[1m==> {msg}\x1b[0m"));
 }
 

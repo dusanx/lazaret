@@ -34,6 +34,18 @@ pub fn find_by_label(label: &str) -> Res<PathBuf> {
     }
 }
 
+/// Returns the disk with virtio serial `serial`. The host sets serials; the guest can't.
+pub fn find_by_serial(serial: &str) -> Res<PathBuf> {
+    for entry in fs::read_dir("/sys/block").ctx("read /sys/block")? {
+        let name = entry.ctx("read /sys/block")?.file_name();
+        let file = Path::new("/sys/block").join(&name).join("serial");
+        if fs::read_to_string(file).is_ok_and(|s| s.trim_end() == serial) {
+            return Ok(Path::new("/dev").join(name));
+        }
+    }
+    Err(format!("no disk with serial {serial}"))
+}
+
 fn read_ext4_label(dev: &Path) -> Res<Option<Vec<u8>>> {
     let what = format!("read superblock of {}", dev.display());
     let mut f = File::open(dev).ctx(&what)?;

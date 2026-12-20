@@ -329,10 +329,11 @@ pub fn default_protect() -> Vec<String> {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Disks {
+    /// From machine.toml files before lazaret resize; ignored, the disks hold their sizes.
     #[serde(rename = "system-gb")]
-    pub system: Size,
+    pub old_system: Option<Size>,
     #[serde(rename = "home-gb")]
-    pub home: Size,
+    pub old_home: Option<Size>,
     #[serde(rename = "swap-gb")]
     pub swap: Size,
 }
@@ -358,12 +359,6 @@ impl Config {
         }
         if self.memory < MIN_MEMORY {
             return Err(format!("memory-gb must be at least {}", MIN_MEMORY.gb()));
-        }
-        if self.disks.system < MIN_DISK || self.disks.home < MIN_DISK {
-            return Err(format!(
-                "system-gb and home-gb must be at least {}",
-                MIN_DISK.gb()
-            ));
         }
         if self.ports.len() > MAX_PORTS {
             return Err(format!("at most {MAX_PORTS} ports per machine"));
@@ -398,9 +393,8 @@ impl Config {
     /// The file as written by 'lazaret init', with comments.
     pub fn to_toml(&self) -> String {
         format!(
-            "# Lazaret machine settings. CPUs, memory and swap apply at the next start;\n\
-             # system and home sizes only when the disk is created. Sizes are numbers of GB\n\
-             # (1024^3 bytes): 2, 1.5, 0.25.\n\
+            "# Lazaret machine settings, applied at the next start. Sizes are numbers of GB\n\
+             # (1024^3 bytes): 2, 1.5, 0.25. The system and home disks: lazaret resize.\n\
              cpus = {}\n\
              memory-gb = {}\n\
              # Lets the guest set (never read) the host clipboard, like tmux copy over ssh.\n\
@@ -421,9 +415,7 @@ impl Config {
              # claude-code = \"anthropic\"  # recipe = secret, from 'lazaret edit --secrets'\n\
              \n\
              [disks]\n\
-             system-gb = {}  # changes over the base: installed packages, edits outside /home\n\
-             home-gb = {}    # /home/user\n\
-             swap-gb = {}     # fresh at every start; 0 for none\n\
+             swap-gb = {}  # fresh at every start; 0 for none\n\
              \n\
              {MAPS_HELP}",
             self.cpus,
@@ -439,8 +431,6 @@ impl Config {
                 .collect::<Vec<_>>()
                 .join(", "),
             self.nested,
-            self.disks.system.gb(),
-            self.disks.home.gb(),
             self.disks.swap.gb()
         )
     }
@@ -539,8 +529,8 @@ mod tests {
             cpus: 2,
             memory: Size(2 << 30),
             disks: Disks {
-                system: Size(32 << 30),
-                home: Size(32 << 30),
+                old_system: None,
+                old_home: None,
                 swap: Size(2 << 30),
             },
             clipboard: true,
@@ -561,6 +551,15 @@ mod tests {
         };
         let back = Config::parse(&config.to_toml()).unwrap();
         assert!(back.credentials.is_empty());
+        assert_eq!(back.disks.old_system, None);
+        // Older files with the disk sizes still parse.
+        let old = config
+            .to_toml()
+            .replace("[disks]\n", "[disks]\nsystem-gb = 32\nhome-gb = 1\n");
+        assert_eq!(
+            Config::parse(&old).unwrap().disks.old_home,
+            Some(Size(1 << 30))
+        );
         // Uncommenting a credentials example line gives a working file.
         let on = config
             .to_toml()

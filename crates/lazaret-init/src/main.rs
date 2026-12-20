@@ -10,6 +10,7 @@ mod net;
 mod power;
 mod setup;
 mod shell;
+mod task;
 mod terminal;
 mod user;
 mod vsock;
@@ -67,6 +68,10 @@ fn swap_on() {
 
 fn run() -> Res<()> {
     mounts::early()?;
+    if let Some(name) = task::requested() {
+        task::run(&name);
+        return Ok(());
+    }
     rustix::system::sethostname(HOSTNAME.as_bytes()).ctx("set hostname")?;
 
     let base = disks::find_by_label("lazaret-base")?;
