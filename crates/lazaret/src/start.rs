@@ -290,6 +290,7 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
                     if waiting && shown && !sync::states(&rt).iter().any(|(_, s)| sync::copying(s))
                     {
                         waiting = false;
+                        boot_script(m, &socket);
                         banner(m);
                     }
                 };
@@ -589,6 +590,20 @@ fn show_plan(m: &Machine, rows: Vec<String>, active: &[Active], can_ask: bool) {
         say(&line);
     }
     show_maps(active);
+}
+
+/// Starts the guest's ~/.config/lazaret/boot, if it has one, now that folders and
+/// credentials are in place.
+fn boot_script(m: &Machine, socket: &Path) {
+    match control::boot(socket) {
+        Ok(false) => {}
+        Ok(true) => say(&format!(
+            "\nBoot script: ~/.config/lazaret/boot runs in tmux session 'boot' \
+             (lazaret attach {} boot)",
+            m.cli_arg()
+        )),
+        Err(e) => say(&format!("\x1b[33mboot script: {e}\x1b[0m")),
+    }
 }
 
 /// Shown once attach and shell work.

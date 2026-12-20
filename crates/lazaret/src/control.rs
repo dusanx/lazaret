@@ -27,6 +27,19 @@ pub fn setup(socket: &Path, items: Vec<SetupItem>) -> Result<(), String> {
     }
 }
 
+/// Asks init to start the user's boot script; true if there was one.
+pub fn boot(socket: &Path) -> Result<bool, String> {
+    let mut conn = hybrid_vsock::connect(socket, CONTROL_PORT)?;
+    conn.set_read_timeout(Some(REPLY_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    write_frame(&mut conn, &Frame::Boot).map_err(|e| e.to_string())?;
+    match read_frame(&mut conn) {
+        Ok(Some(Frame::Booted(started))) => Ok(started),
+        Ok(other) => Err(format!("unexpected reply {other:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The guest's tmux sessions (names are checked on decoding).
 pub fn sessions(socket: &Path) -> Result<Vec<String>, String> {
     let mut conn = hybrid_vsock::connect(socket, CONTROL_PORT)?;

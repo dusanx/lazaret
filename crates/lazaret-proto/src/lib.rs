@@ -38,6 +38,8 @@ const TYPE_LIST_SESSIONS: u8 = 6;
 const TYPE_SESSIONS: u8 = 7;
 const TYPE_SETUP: u8 = 8;
 const TYPE_SETUP_DONE: u8 = 9;
+const TYPE_BOOT: u8 = 10;
+const TYPE_BOOTED: u8 = 11;
 
 /// Most items in one Setup, longest environment value and file content.
 pub const MAX_SETUP_ITEMS: usize = 32;
@@ -83,6 +85,10 @@ pub enum Frame {
     Setup(Vec<SetupItem>),
     /// Guest to host, reply to Setup.
     SetupDone,
+    /// Host to guest, control port, once the machine is ready: run the user's boot script.
+    Boot,
+    /// Guest to host, reply to Boot: whether there was a script to start.
+    Booted(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,6 +301,8 @@ impl Frame {
                 (TYPE_SETUP, p.into())
             }
             Frame::SetupDone => (TYPE_SETUP_DONE, Cow::Borrowed(&[])),
+            Frame::Boot => (TYPE_BOOT, Cow::Borrowed(&[])),
+            Frame::Booted(started) => (TYPE_BOOTED, vec![u8::from(*started)].into()),
         };
         frame_bytes(frame_type, &payload)
     }
@@ -359,6 +367,13 @@ impl Frame {
                 .ok_or(Error::BadSetup),
             TYPE_SETUP_DONE if payload.is_empty() => Ok(Frame::SetupDone),
             TYPE_SETUP_DONE => Err(bad_length()),
+            TYPE_BOOT if payload.is_empty() => Ok(Frame::Boot),
+            TYPE_BOOT => Err(bad_length()),
+            TYPE_BOOTED => match payload.as_slice() {
+                [0] => Ok(Frame::Booted(false)),
+                [1] => Ok(Frame::Booted(true)),
+                _ => Err(bad_length()),
+            },
             other => Err(Error::UnknownType(other)),
         }
     }
@@ -513,6 +528,9 @@ mod tests {
         roundtrip(Frame::ListSessions);
         roundtrip(Frame::Sessions(Vec::new()));
         roundtrip(Frame::SetupDone);
+        roundtrip(Frame::Boot);
+        roundtrip(Frame::Booted(false));
+        roundtrip(Frame::Booted(true));
         roundtrip(Frame::Setup(Vec::new()));
         roundtrip(Frame::Setup(vec![
             SetupItem::Env {

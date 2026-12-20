@@ -14,6 +14,10 @@
   ext4 image inside `lazaret` (14 KB), and a short boot fills the disk with it. Disks are
   mounted with `noinit_itable`, so the kernel doesn't write zeros to a grown disk's inode tables
   in the background and the disk files stay small.
+- A boot script: if the guest has `~/.config/lazaret/boot`, `start` runs it once the machine
+  is ready (folders copied in, credentials and ports set up), as `user` through the login
+  shell, in a tmux session called `boot`. A server started there runs without anyone
+  attaching; `lazaret attach MACHINE boot` shows its output.
 - The guest finds its disks by the serial number the host gives each one, no longer by
   filesystem label. A guest could change a label; it can't change a serial.
 

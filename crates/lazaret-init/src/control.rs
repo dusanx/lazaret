@@ -25,6 +25,9 @@ pub fn serve(listener: OwnedFd) {
             Ok(Some(Frame::ListSessions)) => {
                 let _ = write_frame(&mut conn, &Frame::Sessions(shell::tmux_sessions()));
             }
+            Ok(Some(Frame::Boot)) => {
+                let _ = write_frame(&mut conn, &Frame::Booted(shell::boot_script()));
+            }
             Ok(Some(Frame::Setup(items))) => {
                 setup::apply(items);
                 let _ = write_frame(&mut conn, &Frame::SetupDone);

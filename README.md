@@ -168,6 +168,21 @@ machine's settings for that run, and the flags it was started with.
 lazaret start my-first-machine --cpus 8 --memory-gb 12 --port 3000
 ```
 
+### Running something at every start
+
+If the guest has an `~/.config/lazaret/boot` file, `lazaret start` runs it once the machine is
+ready: synced folders are copied in, credentials and ports are set up. It runs as `user`
+through the login shell, so it sees the same environment as a terminal, in a tmux session
+called `boot`. A web server started there serves on its `--port` without anyone attaching;
+`lazaret attach my-first-machine boot` shows its output. When the script ends, the session
+stays with its last output until you close it. The file can be a script (executable, with
+`#!`) or a plain list of commands.
+
+```
+mkdir -p ~/.config/lazaret                                 # inside the guest
+printf 'cd ~/my-project && npm run dev\n' > ~/.config/lazaret/boot
+```
+
 ## Network
 
 Each machine has a `firewall.toml` next to its `machine.toml`. It lists which domains the

@@ -49,6 +49,47 @@ pub fn command(tty: OwnedFd, tmux: Option<&str>) -> Res<Command> {
     Ok(cmd)
 }
 
+/// The user's boot script, run once per start when the machine is ready.
+pub const BOOT_SCRIPT: &str = "/home/user/.config/lazaret/boot";
+pub const BOOT_SESSION: &str = "boot";
+
+/// Starts the boot script, if there is one, in a detached tmux session through the login
+/// shell. The session stays after the script ends, so its last output can be read.
+pub fn boot_script() -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::metadata(BOOT_SCRIPT) else {
+        return false;
+    };
+    let shell = login_shell();
+    let mut cmd = as_user(TMUX);
+    cmd.args(["new-session", "-d", "-s", BOOT_SESSION, &shell, "-l"]);
+    // Not executable: the login shell reads it, as for a plain list of commands.
+    if meta.permissions().mode() & 0o111 != 0 {
+        cmd.args(["-c", "exec \"$0\"", BOOT_SCRIPT]);
+    } else {
+        cmd.arg(BOOT_SCRIPT);
+    }
+    cmd.args([
+        ";",
+        "set-option",
+        "-t",
+        BOOT_SESSION,
+        "remain-on-exit",
+        "on",
+    ]);
+    match crate::children::output(&mut cmd, "tmux new-session", 0) {
+        Ok((0, _)) => true,
+        Ok((status, _)) => {
+            println!("lazaret-init: boot script: tmux failed with status {status}");
+            false
+        }
+        Err(e) => {
+            println!("lazaret-init: boot script: {e}");
+            false
+        }
+    }
+}
+
 /// Names of the user's tmux sessions (none if no tmux server runs).
 pub fn tmux_sessions() -> Vec<String> {
     let mut cmd = as_user(TMUX);
