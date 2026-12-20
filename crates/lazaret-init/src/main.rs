@@ -54,7 +54,7 @@ fn main() {
 /// Turns on the swap disk, if the host attached one. Freed pages are discarded, so the
 /// host's sparse file shrinks again.
 fn swap_on() {
-    let Some(dev) = disks::find_swap("lazaret-swap") else {
+    let Ok(dev) = disks::find("swap") else {
         return;
     };
     let mut cmd = std::process::Command::new("/usr/sbin/swapon");
@@ -74,9 +74,9 @@ fn run() -> Res<()> {
     }
     rustix::system::sethostname(HOSTNAME.as_bytes()).ctx("set hostname")?;
 
-    let base = disks::find_by_label("lazaret-base")?;
-    let system = disks::find_by_label("lazaret-system")?;
-    let home = disks::find_by_label("lazaret-home")?;
+    let base = disks::find("base")?;
+    let system = disks::find("system")?;
+    let home = disks::find("home")?;
     mounts::root(&base, &system, &home)?;
     mounts::switch_root()?;
     if let Err(e) = user::ensure_home() {

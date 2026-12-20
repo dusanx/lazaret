@@ -273,17 +273,21 @@ pub fn init(m: &Machine, opts: InitOptions) -> Result<(), String> {
     };
     config.check()?;
     host::check_fits(&config)?;
-    disk::find_mke2fs()?;
 
     fs::create_dir_all(&m.dir).map_err(|e| format!("create {}: {e}", m.dir.display()))?;
     // Private: it holds the guest's disks.
     fs::set_permissions(&m.dir, fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("chmod {}: {e}", m.dir.display()))?;
-    let _lock = m.lock_stopped()?;
+    let lock = m.lock_stopped()?;
     let made = (|| {
-        disk::create_ext4(&m.system_disk(), system.0, "lazaret-system")?;
-        disk::create_ext4(&m.home_disk(), home.0, "lazaret-home")?;
+        disk::create_ext4(&m.system_disk(), system.0)?;
+        disk::create_ext4(&m.home_disk(), home.0)?;
         copy_base(m, &base)?;
+        crate::resize::grow_new(
+            m,
+            &lock,
+            &[(&m.system_disk(), "system"), (&m.home_disk(), "home")],
+        )?;
         m.ensure_firewall()?;
         // Written last: a machine exists once its settings file does.
         fs::write(m.config_path(), config.to_toml()).map_err(|e| e.to_string())
@@ -417,12 +421,13 @@ pub fn clone(src: &Machine, dst: &Machine) -> Result<(), String> {
 /// Discards the system changes and moves the machine to the current base. Keeps /home.
 pub fn reset(m: &Machine) -> Result<(), String> {
     m.load()?;
-    let _lock = m.lock_stopped()?;
+    let lock = m.lock_stopped()?;
     crate::base::ensure()?;
     let base = crate::base::wanted()?;
     let size = disk::apparent(&m.system_disk()).unwrap_or(32 << 30);
-    disk::create_ext4(&m.system_disk(), size, "lazaret-system")?;
+    disk::create_ext4(&m.system_disk(), size)?;
     copy_base(m, &base)?;
+    crate::resize::grow_new(m, &lock, &[(&m.system_disk(), "system")])?;
     out!(
         "Discarded the system changes of {} (installed packages, edits outside /home).",
         m.display()

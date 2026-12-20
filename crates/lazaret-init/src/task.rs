@@ -1,8 +1,7 @@
 //! One-off jobs on a stopped machine's disks, in a boot of their own (lazaret resize). The
 //! host reads the outcome from the serial log: "lazaret-task: ok" or "lazaret-task: error ...".
 
-use std::fs::{self, File};
-use std::io::{Seek, SeekFrom};
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::thread;
@@ -31,49 +30,39 @@ pub fn run(task: &str) {
 }
 
 fn go(task: &str) -> Res<()> {
-    mounts::scratch_root(&disks::find_by_serial("lazaret-base")?)?;
+    mounts::scratch_root(&disks::find("base")?)?;
     mounts::switch_root()?;
     match task {
-        // The host made the disk bigger: the filesystem follows.
+        // New disks (from the template) or ones the host made bigger: fill them.
         "grow" => {
-            let disk = disks::find_by_serial("lazaret-disk")?;
-            mounts::task_disk(&disk, NEW, false)?;
-            grow(NEW, &disk)?;
-            unmount(NEW, UnmountFlags::empty()).ctx("unmount")
+            let mut grown = 0;
+            for name in ["system", "home"] {
+                let Ok(disk) = disks::find(name) else {
+                    continue;
+                };
+                mounts::task_disk(&disk, NEW, false)?;
+                mounts::grow(NEW, &disk)?;
+                unmount(NEW, UnmountFlags::empty()).ctx("unmount")?;
+                grown += 1;
+            }
+            if grown == 0 {
+                return Err("no disk to grow".into());
+            }
+            Ok(())
         }
         // Everything on the old disk into a new, smaller one.
         "copy" => {
-            let old = disks::find_by_serial("lazaret-old")?;
-            let new = disks::find_by_serial("lazaret-new")?;
+            let old = disks::find("old")?;
+            let new = disks::find("new")?;
             mounts::task_disk(&old, OLD, true)?;
             mounts::task_disk(&new, NEW, false)?;
-            grow(NEW, &new)?;
+            mounts::grow(NEW, &new)?;
             copy()?;
             unmount(NEW, UnmountFlags::empty()).ctx("unmount the new disk")?;
             unmount(OLD, UnmountFlags::empty()).ctx("unmount the old disk")
         }
         _ => Err(format!("no task {task:?}")),
     }
-}
-
-/// Grows the filesystem mounted on `dir` to fill its disk `dev`.
-fn grow(dir: &str, dev: &Path) -> Res<()> {
-    let size = File::open(dev)
-        .and_then(|mut f| f.seek(SeekFrom::End(0)))
-        .ctx("disk size")?;
-    let block = rustix::fs::statvfs(dir).ctx("statvfs")?.f_bsize;
-    let blocks = size / block;
-    let fs = File::open(dir).ctx(dir)?;
-    // EXT4_IOC_RESIZE_FS: the new size in blocks, as online resize2fs does it.
-    #[allow(unsafe_code)]
-    unsafe {
-        use rustix::ioctl::{Setter, ioctl, opcode};
-        ioctl(
-            &fs,
-            Setter::<{ opcode::write::<u64>(b'f', 16) }, u64>::new(blocks),
-        )
-    }
-    .ctx("grow the filesystem")
 }
 
 fn copy() -> Res<()> {

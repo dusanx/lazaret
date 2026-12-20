@@ -13,6 +13,9 @@ const NEWROOT: &str = "/newroot";
 /// The base, and the kept system layer, as seen before switch_root.
 pub const LOWER: &str = "/lower";
 pub const SYSTEM_UPPER: &str = "/system/upper";
+/// noinit_itable: inode tables of grown disks are holes in the host's file, zero already;
+/// the kernel's background zeroing would only make the file use space.
+pub const DISK_OPTIONS: &CStr = c"discard,noinit_itable";
 const OVERLAY_OPTIONS: &CStr = c"lowerdir=/lower,upperdir=/system/upper,workdir=/system/work";
 
 fn mount_fs(
@@ -63,7 +66,7 @@ pub fn root(base: &Path, system: &Path, home: &Path) -> Res<()> {
         "/system",
         "ext4",
         MountFlags::empty(),
-        Some(c"discard"),
+        Some(DISK_OPTIONS),
     )?;
     overlay(base)?;
     mount_fs(
@@ -71,7 +74,7 @@ pub fn root(base: &Path, system: &Path, home: &Path) -> Res<()> {
         &format!("{NEWROOT}/home"),
         "ext4",
         MountFlags::NOSUID | MountFlags::NODEV,
-        Some(c"discard"),
+        Some(DISK_OPTIONS),
     )?;
     Ok(())
 }
@@ -104,7 +107,28 @@ pub fn task_disk(dev: &Path, target: &str, read_only: bool) -> Res<()> {
     if read_only {
         flags |= MountFlags::RDONLY;
     }
-    mount_fs(dev, target, "ext4", flags, None)
+    mount_fs(dev, target, "ext4", flags, Some(c"noinit_itable"))
+}
+
+/// Grows the filesystem mounted on `dir` to fill its disk `dev`.
+pub fn grow(dir: &str, dev: &Path) -> Res<()> {
+    use std::io::{Seek, SeekFrom};
+    let size = fs::File::open(dev)
+        .and_then(|mut f| f.seek(SeekFrom::End(0)))
+        .ctx("disk size")?;
+    let block = rustix::fs::statvfs(dir).ctx("statvfs")?.f_bsize;
+    let fs = fs::File::open(dir).ctx(dir)?;
+    // EXT4_IOC_RESIZE_FS: the new size in blocks, as online resize2fs does it. Nothing to do
+    // when the filesystem fills the disk already.
+    #[allow(unsafe_code)]
+    unsafe {
+        use rustix::ioctl::{Setter, ioctl, opcode};
+        ioctl(
+            &fs,
+            Setter::<{ opcode::write::<u64>(b'f', 16) }, u64>::new(size / block),
+        )
+    }
+    .ctx("grow the filesystem")
 }
 
 /// Moves the early mounts into the new root, adds the runtime mounts and makes it `/`.

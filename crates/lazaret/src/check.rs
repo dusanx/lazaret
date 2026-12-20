@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use crate::{disk, paths};
+use crate::paths;
 
 /// Free space wanted in the cache: downloads, the build environment, the base.
 const MIN_FREE_GB: u64 = 4;
@@ -74,12 +74,6 @@ pub fn run(quiet: bool) -> bool {
     r.heading("To run machines");
     r.check(platform());
     r.check(kvm());
-    r.check(disk::find_mke2fs().map(|_| "mke2fs".into()).map_err(|_| {
-        (
-            "mke2fs not found (it creates the machines' disks)".into(),
-            vec![install_hint("e2fsprogs", "e2fsprogs", "e2fsprogs")],
-        )
-    }));
     r.check(tool(
         "curl",
         "curl",

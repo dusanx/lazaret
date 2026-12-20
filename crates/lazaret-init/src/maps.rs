@@ -15,7 +15,7 @@ use lazaret_sync::msg::{self, Msg};
 use lazaret_sync::path::{self as spath, Protect, show};
 use rustix::mount::{MountFlags, mount, mount_bind};
 
-use crate::{Context, Res, disks, user, vsock};
+use crate::{Context, Res, disks, mounts, user, vsock};
 
 const MAPS_ROOT: &str = "/run/lazaret/maps";
 /// Guest folders made for maps (under home, NUL separated), removed at the next boot.
@@ -68,7 +68,7 @@ fn note_made(new: Vec<Vec<u8>>) -> Res<()> {
 
 /// Mounts the maps disk if the host attached one.
 pub fn mount_disk() -> bool {
-    let Ok(dev) = disks::find_by_label("lazaret-maps") else {
+    let Ok(dev) = disks::find("maps") else {
         return false;
     };
     let res = fs::create_dir_all(MAPS_ROOT)
@@ -79,10 +79,12 @@ pub fn mount_disk() -> bool {
                 MAPS_ROOT,
                 "ext4",
                 MountFlags::NOSUID | MountFlags::NODEV,
-                Some(c"discard"),
+                Some(c"discard,noinit_itable"),
             )
             .ctx("mount maps disk")
-        });
+        })
+        // Made from the small template each start: fill the disk.
+        .and_then(|()| mounts::grow(MAPS_ROOT, &dev));
     match res {
         Ok(()) => true,
         Err(e) => {

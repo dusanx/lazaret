@@ -10,6 +10,12 @@
 - `system-gb` and `home-gb` are no longer in `machine.toml`: the disks keep their own sizes,
   set by `init --system-gb/--home-gb` and changed with `resize`. Older files still work; `start`
   says once per start that the two lines are ignored. `reset` keeps the system disk's size.
+- Machines no longer need `mke2fs` (e2fsprogs) on the host. New disks start from a small empty
+  ext4 image inside `lazaret` (14 KB), and a short boot fills the disk with it. Disks are
+  mounted with `noinit_itable`, so the kernel doesn't write zeros to a grown disk's inode tables
+  in the background and the disk files stay small.
+- The guest finds its disks by the serial number the host gives each one, no longer by
+  filesystem label. A guest could change a label; it can't change a serial.
 
 ## 0.2.0 - 2026-12-19
 

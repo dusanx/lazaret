@@ -97,8 +97,8 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
     step(&format!("Starting {}", m.short_name()));
     if config.disks.old_system.is_some() || config.disks.old_home.is_some() {
         say(&format!(
-            "Note: system-gb and home-gb in machine.toml are no longer used; the disks keep \
-             their sizes.\nTo see or change them: lazaret resize {}",
+            "Note: system-gb and home-gb in machine.toml are no longer used.\n\
+             To see or change disk sizes: lazaret resize {}",
             m.cli_arg()
         ));
     }
@@ -192,7 +192,7 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
             keep_unsynced(m, &stamp);
         }
         if !active.is_empty() {
-            disk::create_ext4(&m.maps_disk(), MAPS_DISK_SIZE, "lazaret-maps")?;
+            disk::create_ext4(&m.maps_disk(), MAPS_DISK_SIZE)?;
         }
         let _ = fs::remove_file(m.serial_log());
 
@@ -232,14 +232,14 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
             config.nested,
         )?;
         cmd.arg("--disk")
-            .arg(disk_arg(&base, ",readonly=on,sparse=off"))
-            .arg(disk_arg(&m.system_disk(), ""))
-            .arg(disk_arg(&m.home_disk(), ""));
+            .arg(disk_arg(&base, "base", ",readonly=on,sparse=off"))
+            .arg(disk_arg(&m.system_disk(), "system", ""))
+            .arg(disk_arg(&m.home_disk(), "home", ""));
         if swap {
-            cmd.arg(disk_arg(&m.swap_disk(), ""));
+            cmd.arg(disk_arg(&m.swap_disk(), "swap", ""));
         }
         if !active.is_empty() {
-            cmd.arg(disk_arg(&m.maps_disk(), ""));
+            cmd.arg(disk_arg(&m.maps_disk(), "maps", ""));
         }
         cmd.arg("--vsock")
             .arg(format!("cid=3,socket={}", socket.display()));
@@ -481,8 +481,13 @@ fn protected_lines(patterns: &[String], width: usize) -> Vec<String> {
     lines
 }
 
-pub fn disk_arg(path: &Path, extra: &str) -> String {
-    format!("path={}{extra},image_type=raw", path.display())
+/// A --disk value. The guest finds its disks by serial, "lazaret-" and `name`: the host
+/// sets serials, while the guest could change labels.
+pub fn disk_arg(path: &Path, name: &str, extra: &str) -> String {
+    format!(
+        "path={}{extra},serial=lazaret-{name},image_type=raw",
+        path.display()
+    )
 }
 
 /// A message for each SIGINT, SIGTERM or SIGHUP.

@@ -363,7 +363,7 @@ On the host:
 
 ## What lazaret needs and does
 
-- **To run machines:** `/dev/kvm` access, `curl` and `mke2fs` (e2fsprogs).
+- **To run machines:** `/dev/kvm` access and `curl`.
 - **To build the base image yourself** (not needed, `lazaret` downloads it): `bash`, `tar`,
   `sha256sum`, `unshare` from util-linux 2.38 or newer, and `newuidmap`/`newgidmap` with a
   subordinate uid/gid range for your user. No root needed. `lazaret check` tests all of this.

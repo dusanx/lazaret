@@ -19,7 +19,7 @@ const TASK_MEMORY: Size = Size(512 << 20);
 
 pub fn list(m: &Machine) -> Result<(), String> {
     m.load()?;
-    for (name, path, _) in disks(m) {
+    for (name, path) in disks(m) {
         let (size, used) = sizes(&path)?;
         let line = format!(
             "{:<8} used {:<8} smallest {}",
@@ -46,7 +46,7 @@ pub fn list(m: &Machine) -> Result<(), String> {
 
 pub fn resize(m: &Machine, which: &str, size: Size) -> Result<(), String> {
     m.load()?;
-    let (_, path, label) = disks(m)
+    let (_, path) = disks(m)
         .into_iter()
         .find(|d| d.0 == which)
         .ok_or("only system and home can be resized")?;
@@ -74,7 +74,7 @@ pub fn resize(m: &Machine, which: &str, size: Size) -> Result<(), String> {
         let file = fs::OpenOptions::new().write(true).open(&path);
         file.and_then(|f| f.set_len(size.0))
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        run_task(m, &lock, "grow", &[(&path, "lazaret-disk")]).map_err(|e| {
+        run_task(m, &lock, "grow", &[(&path, which)]).map_err(|e| {
             format!("{e}\nThe disk file is {size} already; the same command tries again.")
         })?;
     } else {
@@ -100,14 +100,9 @@ pub fn resize(m: &Machine, which: &str, size: Size) -> Result<(), String> {
             return Err("not resized".into());
         }
         step(&format!("Copying {what} into a new {size} disk"));
-        disk::create_ext4(&new, size.0, label)?;
-        let copied = run_task(
-            m,
-            &lock,
-            "copy",
-            &[(&path, "lazaret-old"), (&new, "lazaret-new")],
-        )
-        .and_then(|()| fs::rename(&new, &path).map_err(|e| format!("rename: {e}")));
+        disk::create_ext4(&new, size.0)?;
+        let copied = run_task(m, &lock, "copy", &[(&path, "old"), (&new, "new")])
+            .and_then(|()| fs::rename(&new, &path).map_err(|e| format!("rename: {e}")));
         if let Err(e) = copied {
             let _ = fs::remove_file(&new);
             return Err(format!("{e}\nThe old disk is unchanged."));
@@ -117,12 +112,14 @@ pub fn resize(m: &Machine, which: &str, size: Size) -> Result<(), String> {
     Ok(())
 }
 
-/// The disks that can be resized: name, file, filesystem label.
-fn disks(m: &Machine) -> [(&'static str, PathBuf, &'static str); 2] {
-    [
-        ("system", m.system_disk(), "lazaret-system"),
-        ("home", m.home_disk(), "lazaret-home"),
-    ]
+/// The disks that can be resized.
+fn disks(m: &Machine) -> [(&'static str, PathBuf); 2] {
+    [("system", m.system_disk()), ("home", m.home_disk())]
+}
+
+/// Grows the filesystems on disks just made from the template to fill them.
+pub fn grow_new(m: &Machine, lock: &Lock, disks: &[(&Path, &str)]) -> Result<(), String> {
+    run_task(m, lock, "grow", disks)
 }
 
 /// The size the guest sees and the bytes it takes on the host.
@@ -159,10 +156,9 @@ fn confirm(question: &str) -> bool {
     matches!(answer.trim(), "y" | "Y" | "yes")
 }
 
-/// Boots the machine's kernel and init with `task` and the given disks (file, serial), and
+/// Boots the machine's kernel and init with `task` and the given disks (file, name), and
 /// waits for the outcome in the serial log.
 fn run_task(m: &Machine, lock: &Lock, task: &str, disks: &[(&Path, &str)]) -> Result<(), String> {
-    let config = m.load()?;
     let runtime = Runtime::find()?;
     let base = m.base_disk();
     if !base.is_file() {
@@ -170,26 +166,18 @@ fn run_task(m: &Machine, lock: &Lock, task: &str, disks: &[(&Path, &str)]) -> Re
     }
     let _ = fs::remove_file(m.serial_log());
     let cmdline = format!("{} lazaret.task={task}", cmdline(false));
-    let mut cmd = crate::start::hypervisor(
-        m,
-        &runtime,
-        &cmdline,
-        config.cpus.min(2),
-        TASK_MEMORY,
-        false,
-    )?;
-    cmd.arg("--disk").arg(disk_arg(
-        &base,
-        ",readonly=on,sparse=off,serial=lazaret-base",
-    ));
-    for (path, serial) in disks {
-        cmd.arg(disk_arg(path, &format!(",serial={serial}")));
+    let mut cmd = crate::start::hypervisor(m, &runtime, &cmdline, 1, TASK_MEMORY, false)?;
+    cmd.arg("--disk")
+        .arg(disk_arg(&base, "base", ",readonly=on,sparse=off"));
+    for (path, name) in disks {
+        cmd.arg(disk_arg(path, name, ""));
     }
     let stop = crate::start::stop_signals()?;
     let mut child = crate::start::spawn(cmd, lock)?;
     let mut log = Follow::new(m.serial_log());
     let show = io::stdout().is_terminal();
     let mut outcome = None;
+    let mut shown = false;
     loop {
         let exited = child.try_wait().map_err(|e| e.to_string())?.is_some();
         for line in log.lines() {
@@ -205,6 +193,7 @@ fn run_task(m: &Machine, lock: &Lock, task: &str, disks: &[(&Path, &str)]) -> Re
                     let (done, total) = (num(n.next()), num(n.next()));
                     print!("\r    copied {} of {}", tenths(done), tenths(total));
                     let _ = io::stdout().flush();
+                    shown = true;
                 }
                 _ => {}
             }
@@ -220,7 +209,7 @@ fn run_task(m: &Machine, lock: &Lock, task: &str, disks: &[(&Path, &str)]) -> Re
         }
         thread::sleep(POLL);
     }
-    if show {
+    if shown {
         say("");
     }
     outcome.unwrap_or_else(|| {
