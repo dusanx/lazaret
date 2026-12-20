@@ -228,7 +228,8 @@ On a desktop the question also opens in a small window, and answering in either 
 it. The window needs GTK 4 for Python (`python3-gi` and GTK 4's introspection data); without
 it, Lazaret uses `zenity`. Buttons and keys count only after a second, and Enter or Space never
 answer, so typing elsewhere can't answer by accident. `LAZARET_DIALOG=gtk` or `zenity` picks
-one, `0` turns the window off. For window rules, the window's app id is `org.lazaret.Question`.
+one, `0` turns the window off. `lazaret check` shows which one you get. For window rules, the
+window's app id is `org.lazaret.Question`.
 
 <p align="center">
   <img src="doc/dialog.png" alt="Lazaret asking whether a machine may reach deb.debian.org"
@@ -378,7 +379,8 @@ On the host:
 
 ## What lazaret needs and does
 
-- **To run machines:** `/dev/kvm` access and `curl`.
+- **To run machines:** Linux 6.8 or newer (Cloud Hypervisor needs it), `/dev/kvm` access and
+  `curl`.
 - **To build the base image yourself** (not needed, `lazaret` downloads it): `bash`, `tar`,
   `sha256sum`, `unshare` from util-linux 2.38 or newer, and `newuidmap`/`newgidmap` with a
   subordinate uid/gid range for your user. No root needed. `lazaret check` tests all of this.

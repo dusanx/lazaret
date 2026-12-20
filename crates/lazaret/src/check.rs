@@ -53,6 +53,21 @@ impl Report {
         self.failed += 1;
     }
 
+    /// Information that never fails the check: "ok" or "--", with hints under it.
+    fn note(&self, good: bool, s: &str, how: &[String]) {
+        if self.quiet {
+            return;
+        }
+        if good {
+            self.ok(s);
+        } else {
+            out!("  {}    {s}", self.paint("33", "--"));
+        }
+        for line in how {
+            out!("        {line}");
+        }
+    }
+
     fn check(&mut self, result: Result<String, (String, Vec<String>)>) {
         match result {
             Ok(s) => self.ok(&s),
@@ -91,6 +106,7 @@ pub fn run(quiet: bool) -> bool {
     for c in build_checks() {
         r.check(c);
     }
+    questions(&r);
     if r.failed == 0 {
         let msg = if quiet {
             "Host check passed"
@@ -169,6 +185,17 @@ fn kvm() -> Check {
             vec![
                 "Add yourself to its group, then log out and back in:".into(),
                 format!("  sudo usermod -aG {group} {}", user()),
+            ],
+        ));
+    }
+    if let Err(e) = crate::host::kvm_features() {
+        return Err((
+            e,
+            vec![
+                "Ubuntu 22.04: its HWE kernel is 6.8 (sudo apt install linux-generic-hwe-22.04, \
+                 then reboot)."
+                    .into(),
+                "Debian 12: a newer kernel from bookworm-backports.".into(),
             ],
         ));
     }
@@ -374,6 +401,56 @@ fn user() -> String {
 }
 
 /// An install command for the package with a tool, for the distribution family found.
+/// How firewall questions will show: what 'lazaret start' itself picks (ask::dialog).
+fn questions(r: &Report) {
+    use crate::ask::Dialog;
+    r.heading("\nFirewall questions (optional; the start terminal always works)");
+    let set = |v: &str| std::env::var_os(v).is_some_and(|s| !s.is_empty());
+    let choice = std::env::var("LAZARET_DIALOG").unwrap_or_default();
+    let gtk = install_hint(
+        "python3-gi gir1.2-gtk-4.0",
+        "python3-gobject gtk4",
+        "python-gobject gtk4",
+    );
+    let only = "in the start terminal only:";
+    if choice == "0" {
+        return r.note(
+            false,
+            &format!("{only} windows turned off (LAZARET_DIALOG=0)"),
+            &[],
+        );
+    }
+    if !(set("WAYLAND_DISPLAY") || set("DISPLAY")) {
+        let why = "no desktop in this session (no DISPLAY or WAYLAND_DISPLAY)";
+        return r.note(false, &format!("{only} {why}"), &[]);
+    }
+    match crate::ask::dialog() {
+        Some(Dialog::Gtk(_)) => r.note(true, "in Lazaret's window (GTK 4 for Python)", &[]),
+        Some(Dialog::Zenity(_)) if choice == "zenity" => {
+            r.note(true, "in a zenity window (LAZARET_DIALOG=zenity)", &[])
+        }
+        Some(Dialog::Zenity(_)) => r.note(
+            true,
+            "in a zenity window",
+            &["For Lazaret's own window, GTK 4 for Python:".into(), gtk],
+        ),
+        None if !choice.is_empty() => r.note(
+            false,
+            &format!("{only} LAZARET_DIALOG={choice}, which is not available here"),
+            &[],
+        ),
+        None => r.note(
+            false,
+            &format!("{only} no window program"),
+            &[
+                "For Lazaret's window, GTK 4 for Python:".into(),
+                gtk,
+                "Or zenity.".into(),
+            ],
+        ),
+    }
+}
+
 fn install_hint(debian: &str, fedora: &str, arch: &str) -> String {
     if in_path("apt-get").is_some() {
         format!("Install: sudo apt-get install {debian}")

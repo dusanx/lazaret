@@ -380,6 +380,7 @@ pub fn hypervisor(
     memory: Size,
     nested: bool,
 ) -> Result<Command, String> {
+    host::kvm_features().map_err(|e| format!("{e}. See 'lazaret check'."))?;
     let vmm_log =
         File::create(m.vmm_log()).map_err(|e| format!("{}: {e}", m.vmm_log().display()))?;
     let mut cmd = Command::new(&runtime.hypervisor);

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `lazaret check` shows how firewall questions will appear: in Lazaret's window, in a zenity
+  window, or only in the start terminal, and why (no desktop in this session, no window
+  program, `LAZARET_DIALOG`), with what to install. It never fails the check.
+- `lazaret check` and every start now ask KVM whether it has what Cloud Hypervisor needs
+  (`KVM_CAP_USER_MEMORY2`, Linux 6.8 or newer) and say so plainly, with what to install on
+  Ubuntu 22.04 and Debian 12. Before, `check` passed and `start` failed with the hypervisor's
+  own error. The README lists Linux 6.8 as a requirement.
 - `lazaret resize MACHINE DISK GB` grows or shrinks a stopped machine's system or home disk;
   without a disk and size it lists both, with the space they use and the smallest size each
   can take. Growing is quick. Shrinking copies everything into a new disk and asks first; the
