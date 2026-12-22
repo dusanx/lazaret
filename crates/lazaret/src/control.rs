@@ -14,6 +14,16 @@ pub fn shutdown(socket: &Path) -> Result<(), String> {
     write_frame(&mut conn, &Frame::Shutdown).map_err(|e| format!("send shutdown: {e}"))
 }
 
+/// Sets the guest's clock to this computer's.
+pub fn time(socket: &Path) -> Result<(), String> {
+    let ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos() as u64;
+    let mut conn = hybrid_vsock::connect(socket, CONTROL_PORT)?;
+    write_frame(&mut conn, &Frame::Time(ns)).map_err(|e| format!("send time: {e}"))
+}
+
 /// Sends what credential binding needs inside, and waits until init has applied it.
 pub fn setup(socket: &Path, items: Vec<SetupItem>) -> Result<(), String> {
     let mut conn = hybrid_vsock::connect(socket, CONTROL_PORT)?;

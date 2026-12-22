@@ -89,7 +89,8 @@ impl Bindings {
         let n = self.requests.load(Ordering::SeqCst);
         (n > 0).then(|| {
             format!(
-                "credential endpoints: {n} requests, {} tokens in, {} out",
+                "credential endpoints: {n} request{}, {} tokens in, {} out",
+                if n == 1 { "" } else { "s" },
                 tokens(self.tokens_in.load(Ordering::SeqCst)),
                 tokens(self.tokens_out.load(Ordering::SeqCst))
             )

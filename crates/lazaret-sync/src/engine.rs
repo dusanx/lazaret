@@ -1,16 +1,15 @@
 //! The sync engine, the same on host and guest. A reader thread applies what the peer
-//! sends; a sender thread watches the maps (inotify), scans what changed and sends it.
+//! sends; a sender thread watches the maps (watch.rs), scans what changed and sends it.
 //!
 //! Each side keeps, per path, what it has (`local`) and what it believes the peer has
 //! (`synced`). A change carries the sender's `synced` as its base: if the receiver still
 //! has the base, the change applies; otherwise both sides changed it. Then the host's
 //! version wins and the guest's is kept beside it as name.lazaret-conflict.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -18,8 +17,6 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use rustix::fs::{AtFlags, statat};
 use rustix::io::Errno;
 
@@ -27,11 +24,12 @@ use crate::fsops::{self, Key, Kind, Root, kind};
 use crate::msg::{self, CHUNK, Msg};
 use crate::path::{self, CONFLICT_SUFFIX, Protect, show};
 use crate::sig::{Hash, Sig};
+use crate::watch::Watcher;
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 const MAX_DELAY: Duration = Duration::from_secs(2);
 const FULL_RESCAN: Duration = Duration::from_secs(60);
-const POLL: Duration = Duration::from_millis(50);
+pub(crate) const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -574,6 +572,16 @@ fn clear_way(sh: &Shared, m: &MapRt, idx: &mut Index, path: &[u8]) -> Result<(),
     Ok(())
 }
 
+/// The entry in `dir` that the filesystem takes for `name` when `name` itself isn't there.
+fn twin(m: &MapRt, dir: &OwnedFd, name: &[u8]) -> Option<Vec<u8>> {
+    let names = m.root.list(dir).ok()?;
+    if names.iter().any(|n| n == name) {
+        return None;
+    }
+    let folded = path::fold(name);
+    names.into_iter().find(|n| path::fold(n) == folded)
+}
+
 /// Applies a file or symlink that arrived as `temp` in `dir`.
 #[allow(clippy::too_many_arguments)]
 fn put(
@@ -605,14 +613,26 @@ fn put(
     if cur != base {
         match sh.side {
             Side::Host => {
-                // Both changed: the host's version stays, the guest's goes beside it.
+                // Both changed: the host's version stays, the guest's goes beside it. On a
+                // folder that ignores case or Unicode form, it may be another name's file.
+                let twin = cur.and_then(|_| twin(m, dir, name));
                 match m.root.rename_aside(dir, temp, name, CONFLICT_SUFFIX) {
-                    Ok(to) => sh.log(&format!(
-                        "sync: {}: {}: changed on both sides; the guest's version is in {}",
-                        m.name,
-                        show(path),
-                        show(&to)
-                    )),
+                    Ok(to) => sh.log(&match twin {
+                        Some(other) => format!(
+                            "sync: {}: {}: this folder has {} already, which it takes for the \
+                             same name (case or Unicode form); the guest's version is in {}",
+                            m.name,
+                            show(path),
+                            show(&other),
+                            show(&to)
+                        ),
+                        None => format!(
+                            "sync: {}: {}: changed on both sides; the guest's version is in {}",
+                            m.name,
+                            show(path),
+                            show(&to)
+                        ),
+                    }),
                     Err(e) => return fail(e.to_string()),
                 }
                 if cur != synced {
@@ -641,7 +661,7 @@ fn put(
             }
             Some(Kind::File) if sh.side == Side::Host => {
                 if let (Some(f), Sig::File { exec, .. }) = (file, new) {
-                    let _ = fsops::chmod(f, fsops::host_mode(st.st_mode, exec));
+                    let _ = fsops::chmod(f, fsops::host_mode(fsops::mode(&st), exec));
                 }
             }
             _ => {}
@@ -757,73 +777,6 @@ fn remove(sh: &Shared, i: usize, path: &[u8], base: Option<Sig>) {
 }
 
 // ---------------------------------------------------------------- sending
-
-struct Watcher {
-    fd: OwnedFd,
-    warned: bool,
-    wds: HashMap<i32, (usize, Vec<u8>)>,
-    buf: Vec<MaybeUninit<u8>>,
-}
-
-impl Watcher {
-    fn new() -> Result<Watcher, String> {
-        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)
-            .map_err(|e| format!("inotify: {e}"))?;
-        Ok(Watcher {
-            fd,
-            warned: false,
-            wds: HashMap::new(),
-            buf: vec![MaybeUninit::uninit(); 64 * 1024],
-        })
-    }
-
-    /// Watches the directory open as `dir`: by its descriptor, never by a path the peer
-    /// could swap for a symlink.
-    fn add(&mut self, map: usize, dir: &OwnedFd, rel: &[u8]) -> Result<(), Errno> {
-        let path = format!("/proc/self/fd/{}", dir.as_raw_fd());
-        let flags = WatchFlags::CREATE
-            | WatchFlags::DELETE
-            | WatchFlags::MODIFY
-            | WatchFlags::CLOSE_WRITE
-            | WatchFlags::MOVED_FROM
-            | WatchFlags::MOVED_TO
-            | WatchFlags::ATTRIB
-            | WatchFlags::ONLYDIR;
-        let wd = inotify::add_watch(&self.fd, path, flags)?;
-        self.wds.insert(wd, (map, rel.to_vec()));
-        Ok(())
-    }
-
-    /// Waits a little for events; marks the directories they happened in.
-    fn wait(&mut self, dirty: &mut BTreeSet<(usize, Vec<u8>)>, full: &mut [bool]) -> bool {
-        let timeout = Timespec {
-            tv_sec: 0,
-            tv_nsec: POLL.as_nanos() as _,
-        };
-        let mut fds = [PollFd::new(&self.fd, PollFlags::IN)];
-        if !matches!(poll(&mut fds, Some(&timeout)), Ok(n) if n > 0) {
-            return false;
-        }
-        let mut any = false;
-        let mut reader = inotify::Reader::new(&self.fd, &mut self.buf);
-        while let Ok(ev) = reader.next() {
-            any = true;
-            let flags = ev.events();
-            if flags.contains(ReadFlags::QUEUE_OVERFLOW) {
-                full.iter_mut().for_each(|f| *f = true);
-                continue;
-            }
-            if flags.contains(ReadFlags::IGNORED) {
-                self.wds.remove(&ev.wd());
-                continue;
-            }
-            if let Some((m, rel)) = self.wds.get(&ev.wd()) {
-                dirty.insert((*m, rel.clone()));
-            }
-        }
-        any
-    }
-}
 
 enum Op {
     Remove(Vec<u8>, Sig),

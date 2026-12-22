@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rustix::io::{FdFlags, fcntl_setfd};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -257,6 +257,7 @@ pub fn run(m: &Machine, choice: MapChoice, over: Overrides) -> Result<ExitCode, 
         let ready = wait_ready(&mut child, &m.serial_log(), &stop_requests);
         let result = match ready {
             Ready::Yes => {
+                keep_time(socket.clone());
                 let setup = crate::secrets::guest_setup(&config.credentials);
                 if !setup.is_empty()
                     && let Err(e) = crate::control::setup(&socket, setup)
@@ -380,6 +381,7 @@ pub fn hypervisor(
     memory: Size,
     nested: bool,
 ) -> Result<Command, String> {
+    #[cfg(target_os = "linux")]
     host::kvm_features().map_err(|e| format!("{e}. See 'lazaret check'."))?;
     let vmm_log =
         File::create(m.vmm_log()).map_err(|e| format!("{}: {e}", m.vmm_log().display()))?;
@@ -593,6 +595,27 @@ fn show_plan(m: &Machine, rows: Vec<String>, active: &[Active], can_ask: bool) {
     show_maps(active);
 }
 
+/// Sets the guest's clock now, and again whenever this computer slept or its clock jumped:
+/// then the wall clock moves on further than Instant, which stops during sleep.
+fn keep_time(socket: PathBuf) {
+    const CHECK: Duration = Duration::from_secs(2);
+    let _ = control::time(&socket);
+    thread::spawn(move || {
+        let (mut wall, mut since) = (SystemTime::now(), Instant::now());
+        loop {
+            thread::sleep(CHECK);
+            let (now, mono) = (SystemTime::now(), Instant::now());
+            let jumped = now
+                .duration_since(wall)
+                .map_or(true, |d| d.abs_diff(mono - since) > Duration::from_secs(1));
+            if jumped {
+                let _ = control::time(&socket);
+            }
+            (wall, since) = (now, mono);
+        }
+    });
+}
+
 /// Starts the guest's ~/.config/lazaret/boot, if it has one, now that folders and
 /// credentials are in place.
 fn boot_script(m: &Machine, socket: &Path) {
@@ -636,6 +659,10 @@ fn end_tail(done: &AtomicBool, tail: &mut Option<JoinHandle<()>>) {
 /// Kernel command line. Skips the KVM drivers the guest can't use, which only complain:
 /// both without nested KVM, the other vendor's with it.
 pub fn cmdline(nested: bool) -> String {
+    if cfg!(target_os = "macos") {
+        // Apple's framework: a virtio console, and no x86 KVM drivers.
+        return "console=hvc0 quiet".into();
+    }
     let cpu = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let has = |flag: &str| {
         cpu.lines()

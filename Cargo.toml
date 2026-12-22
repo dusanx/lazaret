@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -11,10 +11,10 @@ repository = "https://github.com/dusanx/lazaret"
 
 # The parts are released together: each version needs exactly the same version of the others.
 [workspace.dependencies]
-lazaret-proto = { path = "crates/lazaret-proto", version = "=0.2.0" }
-lazaret-gateway = { path = "crates/lazaret-gateway", version = "=0.2.0" }
-lazaret-init = { path = "crates/lazaret-init", version = "=0.2.0" }
-lazaret-sync = { path = "crates/lazaret-sync", version = "=0.2.0" }
+lazaret-proto = { path = "crates/lazaret-proto", version = "=0.3.0" }
+lazaret-gateway = { path = "crates/lazaret-gateway", version = "=0.3.0" }
+lazaret-init = { path = "crates/lazaret-init", version = "=0.3.0" }
+lazaret-sync = { path = "crates/lazaret-sync", version = "=0.3.0" }
 rustix = { version = "1.1.6", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]

@@ -7,6 +7,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use lazaret_proto::GATEWAY_PORT;
 use rustix::fs::{FlockOperation, flock};
 
 use crate::config::{Config, Disks, MIN_DISK, Size};
@@ -168,7 +169,19 @@ impl Machine {
     }
 
     pub fn socket(&self) -> Result<PathBuf, String> {
-        Ok(self.runtime_dir()?.join("vsock.sock"))
+        let socket = self.runtime_dir()?.join("vsock.sock");
+        let rt = paths::runtime_dir()?.as_os_str().len();
+        // The gateway listens on the same path plus "_6000".
+        let extra = socket.as_os_str().len() - rt + format!("_{GATEWAY_PORT}").len();
+        if rt + extra > paths::SOCKET_PATH_MAX {
+            return Err(format!(
+                "the runtime folder {} is too long for socket paths: it can have {} characters \
+                 at most. Set XDG_RUNTIME_DIR to a shorter folder.",
+                paths::runtime_dir()?.display(),
+                paths::SOCKET_PATH_MAX - extra
+            ));
+        }
+        Ok(socket)
     }
 
     fn lock_path(&self) -> PathBuf {
@@ -203,6 +216,12 @@ impl Machine {
             return false;
         };
         self.exists() && flock(f.as_fd(), FlockOperation::NonBlockingLockShared).is_err()
+    }
+
+    /// The hypervisor's pid, as the running start wrote it.
+    pub fn vm_pid(&self) -> Option<String> {
+        let pid = fs::read_to_string(self.runtime_dir().ok()?.join("vm.pid")).ok()?;
+        Some(pid.trim().to_string())
     }
 
     /// Fails unless the machine exists and is running; returns its socket.
@@ -460,10 +479,8 @@ pub fn status(m: &Machine) -> Result<(), String> {
     // The running machine first; everything below is machine.toml and the disks.
     let state = if running {
         let pid = m
-            .runtime_dir()
-            .ok()
-            .and_then(|d| fs::read_to_string(d.join("vm.pid")).ok())
-            .map(|pid| format!(", hypervisor pid {}", pid.trim()))
+            .vm_pid()
+            .map(|pid| format!(", hypervisor pid {pid}"))
             .unwrap_or_default();
         let sessions = m
             .socket()

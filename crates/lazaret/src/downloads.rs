@@ -7,14 +7,21 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::cache::{HYPERVISOR_FILE, KERNEL_FILE};
 use crate::paths;
 
 const LIST: &str = include_str!("downloads.txt");
 
 pub const HYPERVISOR: &str = "cloud-hypervisor-";
-pub const KERNEL: &str = "ch-vmlinux-";
-pub const DEBIAN_ROOTFS: &str = "debian-";
-/// The released base image, gzipped.
+#[cfg(target_arch = "x86_64")]
+pub const KERNEL: &str = "ch-vmlinux-x86_64-";
+#[cfg(target_arch = "aarch64")]
+pub const KERNEL: &str = "ch-Image-arm64-";
+#[cfg(target_arch = "x86_64")]
+pub const DEBIAN_ROOTFS: &str = "debian-trixie-amd64-";
+#[cfg(target_arch = "aarch64")]
+pub const DEBIAN_ROOTFS: &str = "debian-trixie-arm64-";
+/// The released base images, gzipped: names hold the sha256 of the unpacked image.
 pub const BASE: &str = "lazaret-base-";
 
 const REGISTRY: &str = "https://registry-1.docker.io/v2/";
@@ -24,6 +31,12 @@ pub struct Download {
     sha256: &'static str,
     /// Tried in order: the first, then mirrors.
     urls: Vec<&'static str>,
+}
+
+impl Download {
+    pub fn url(&self) -> &'static str {
+        self.urls[0]
+    }
 }
 
 fn list() -> Vec<Download> {
@@ -57,6 +70,13 @@ pub fn find(prefix: &str) -> Option<Download> {
     d
 }
 
+/// The released base with this sha256 (one per architecture), if listed.
+pub fn base(hash: &str) -> Option<Download> {
+    list()
+        .into_iter()
+        .find(|d| d.name.starts_with(BASE) && d.name.contains(hash))
+}
+
 pub fn pinned(prefix: &str) -> Download {
     find(prefix).expect("downloads.txt: missing entry")
 }
@@ -64,10 +84,13 @@ pub fn pinned(prefix: &str) -> Download {
 /// Puts the hypervisor and kernel in place only if one is missing.
 pub fn runtime_if_missing() -> Result<(), String> {
     let dir = paths::cache_dir()?.join("runtime");
-    if ["cloud-hypervisor", "vmlinux"]
+    if [HYPERVISOR_FILE, KERNEL_FILE]
         .iter()
         .all(|f| dir.join(f).is_file())
     {
+        // The signed copy follows this lazaret.
+        #[cfg(target_os = "macos")]
+        crate::vz::install(&dir)?;
         return Ok(());
     }
     crate::start::say("first, the pinned hypervisor and kernel (lazaret setup)");
@@ -205,20 +228,26 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 pub fn runtime() -> Result<(), String> {
     let dir = paths::cache_dir()?.join("runtime");
     fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    for (prefix, name) in [(HYPERVISOR, "cloud-hypervisor"), (KERNEL, "vmlinux")] {
-        let src = fetch(&pinned(prefix))?;
-        let dst = dir.join(name);
-        let same = sha256_file(&dst).ok() == sha256_file(&src).ok();
-        if !same {
-            let tmp = dir.join(format!("{name}.{}", std::process::id()));
-            let _ = fs::remove_file(&tmp);
-            fs::hard_link(&src, &tmp)
-                .or_else(|_| fs::copy(&src, &tmp).map(|_| ()))
-                .and_then(|()| fs::rename(&tmp, &dst))
-                .map_err(|e| format!("put {} in place: {e}", dst.display()))?;
-        }
+    #[cfg(target_os = "linux")]
+    place(&dir, HYPERVISOR, HYPERVISOR_FILE)?;
+    #[cfg(target_os = "macos")]
+    crate::vz::install(&dir)?;
+    place(&dir, KERNEL, KERNEL_FILE)
+}
+
+/// The pinned download `prefix` as `dir/name`.
+fn place(dir: &Path, prefix: &str, name: &str) -> Result<(), String> {
+    let src = fetch(&pinned(prefix))?;
+    let dst = dir.join(name);
+    if sha256_file(&dst).ok() == sha256_file(&src).ok() {
+        return Ok(());
     }
-    Ok(())
+    let tmp = dir.join(format!("{name}.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    fs::hard_link(&src, &tmp)
+        .or_else(|_| fs::copy(&src, &tmp).map(|_| ()))
+        .and_then(|()| fs::rename(&tmp, &dst))
+        .map_err(|e| format!("put {} in place: {e}", dst.display()))
 }
 
 #[cfg(test)]
@@ -227,8 +256,7 @@ mod tests {
 
     #[test]
     fn the_list() {
-        for prefix in [HYPERVISOR, KERNEL, DEBIAN_ROOTFS, BASE] {
-            let d = pinned(prefix);
+        for d in list() {
             assert!(crate::cache::valid_hash(d.sha256), "{}", d.name);
             assert!(
                 d.urls.iter().all(|u| u.starts_with("https://")),
@@ -236,7 +264,20 @@ mod tests {
                 d.name
             );
         }
-        assert_eq!(list().len(), 4);
+        for prefix in [HYPERVISOR, KERNEL, DEBIAN_ROOTFS] {
+            pinned(prefix);
+        }
+        let pins = [
+            include_str!("build/base-amd64.sha256").trim(),
+            include_str!("build/base-arm64.sha256").trim(),
+        ];
+        for d in list().iter().filter(|d| d.name.starts_with(BASE)) {
+            assert!(
+                pins.iter().any(|p| d.name.contains(p)),
+                "{} is not pinned",
+                d.name
+            );
+        }
     }
 
     #[test]

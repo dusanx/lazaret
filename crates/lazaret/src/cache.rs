@@ -8,6 +8,16 @@ use crate::{initramfs, paths};
 
 const BUILD_HINT: &str = "run 'lazaret setup'";
 
+/// The hypervisor and kernel in runtime/. On macOS the hypervisor is lazaret itself (vz.rs).
+#[cfg(target_os = "linux")]
+pub const HYPERVISOR_FILE: &str = "cloud-hypervisor";
+#[cfg(target_os = "macos")]
+pub const HYPERVISOR_FILE: &str = crate::vz::NAME;
+#[cfg(target_arch = "x86_64")]
+pub const KERNEL_FILE: &str = "vmlinux";
+#[cfg(target_arch = "aarch64")]
+pub const KERNEL_FILE: &str = "Image";
+
 pub struct Runtime {
     pub hypervisor: PathBuf,
     pub kernel: PathBuf,
@@ -18,7 +28,7 @@ impl Runtime {
     pub fn find() -> Result<Runtime, String> {
         crate::downloads::runtime_if_missing()?;
         let dir = paths::cache_dir()?.join("runtime");
-        let (hypervisor, kernel) = (dir.join("cloud-hypervisor"), dir.join("vmlinux"));
+        let (hypervisor, kernel) = (dir.join(HYPERVISOR_FILE), dir.join(KERNEL_FILE));
         for f in [&hypervisor, &kernel] {
             if !f.is_file() {
                 return Err(format!("missing {}; run 'lazaret setup'", f.display()));

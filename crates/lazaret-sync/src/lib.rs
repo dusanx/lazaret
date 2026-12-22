@@ -5,3 +5,4 @@ pub mod fsops;
 pub mod msg;
 pub mod path;
 pub mod sig;
+mod watch;

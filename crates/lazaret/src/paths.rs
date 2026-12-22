@@ -44,6 +44,12 @@ pub fn config_dir() -> Result<PathBuf, String> {
         .join("lazaret"))
 }
 
+/// Longest Unix socket path: sun_path less its closing NUL.
+#[cfg(target_os = "macos")]
+pub const SOCKET_PATH_MAX: usize = 103;
+#[cfg(not(target_os = "macos"))]
+pub const SOCKET_PATH_MAX: usize = 107;
+
 /// A private directory for sockets of running machines: short paths, removed at reboot.
 pub fn runtime_dir() -> Result<PathBuf, String> {
     let dir = match xdg("XDG_RUNTIME_DIR") {

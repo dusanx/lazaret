@@ -12,7 +12,7 @@ links = "lazaret-init"
 [dependencies]
 lazaret-proto.workspace = true
 lazaret-sync.workspace = true
-rustix = { workspace = true, features = ["fs", "mount", "net", "process", "pty", "stdio", "system", "termios", "thread"] }
+rustix = { workspace = true, features = ["fs", "mount", "net", "process", "pty", "stdio", "system", "termios", "thread", "time"] }
 
 [lints]
 workspace = true

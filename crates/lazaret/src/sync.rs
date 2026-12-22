@@ -100,7 +100,8 @@ impl Hooks for HostHooks {
         }
         let (files, bytes) = self.sent.lock().unwrap_or_else(|e| e.into_inner())[map];
         say(&format!(
-            "sync: {name}: first copy done, {files} files, {} in {:.1}s; now syncing both ways",
+            "sync: {name}: first copy done, {files} file{}, {} in {:.1}s; now syncing both ways",
+            if files == 1 { "" } else { "s" },
             Size(bytes).human(),
             self.started.elapsed().as_secs_f32()
         ));

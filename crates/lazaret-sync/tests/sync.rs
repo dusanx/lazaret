@@ -130,6 +130,23 @@ fn two_way() {
         fs::read_to_string(g.join("src/b.txt")).is_ok_and(|s| s == "from host")
     });
 
+    // Deletes and renames on the host reach the guest.
+    fs::create_dir_all(h.join("tree/sub")).unwrap();
+    fs::write(h.join("tree/sub/f"), "t").unwrap();
+    wait_for("host tree", || g.join("tree/sub/f").exists());
+    fs::remove_dir_all(h.join("tree")).unwrap();
+    wait_for("host tree delete", || !g.join("tree").exists());
+    fs::rename(h.join("src"), h.join("source")).unwrap();
+    wait_for("host rename", || {
+        g.join("source/b.txt").exists() && !g.join("src").exists()
+    });
+    fs::write(h.join("src2.txt"), "x").unwrap();
+    fs::remove_file(h.join("src2.txt")).unwrap();
+    fs::rename(h.join("source"), h.join("src")).unwrap();
+    wait_for("host rename back", || {
+        g.join("src/b.txt").exists() && !g.join("source").exists()
+    });
+
     // Deletes in the guest delete on the host.
     fs::remove_file(g.join("run.sh")).unwrap();
     wait_for("delete", || !h.join("run.sh").exists());
@@ -384,6 +401,71 @@ fn protected_tricks_are_held() {
     ] {
         assert!(fs::symlink_metadata(held.join(p)).is_ok(), "{p} held");
     }
+    let _ = fs::remove_dir_all(&f.base);
+}
+
+#[test]
+fn protected_names_in_other_cases_and_forms_are_held() {
+    // Case-insensitive or normalizing host folders (APFS, NTFS, ext4 casefold) treat these as
+    // the protected names; a guest must not reach them that way.
+    let mut f = fake(
+        "protect-fold",
+        &[".git/hooks", "lefthook.yml", ".vscode", "caf\u{e9}"],
+    );
+    let tricks = [
+        ".GIT/hooks/pre-commit",
+        ".Git/Hooks/post-checkout",
+        "lefthoo\u{212a}.yml",         // Kelvin sign: k
+        ".v\u{17f}code/settings.json", // long s: s
+        ".git\u{200d}/hooks/x",        // zero-width joiner, ignored by HFS+
+        ".git./hooks/y",               // trailing dot, dropped by Windows
+        "cafe\u{301}",                 // e and a combining accent: the same as \u{e9}
+    ];
+    for t in tricks {
+        f.file(t.as_bytes(), None, b"evil");
+    }
+    f.sync();
+    let (h, held) = (f.host(), f.base.join("held"));
+    for t in tricks {
+        assert!(
+            fs::symlink_metadata(h.join(t)).is_err(),
+            "{t:?} reached the host"
+        );
+        assert!(fs::symlink_metadata(held.join(t)).is_ok(), "{t:?} held");
+    }
+    assert!(
+        fs::read_dir(&h).unwrap().next().is_none(),
+        "nothing on the host"
+    );
+    let _ = fs::remove_dir_all(&f.base);
+}
+
+/// On a host folder that ignores case (APFS), a guest name differing only in case can't sit
+/// beside the existing file: it goes aside, and the log says why. Skipped elsewhere.
+#[test]
+fn names_the_host_folder_takes_for_one() {
+    let mut f = fake("case-twin", &[]);
+    fs::write(f.base.join("probe"), "").unwrap();
+    let ignores_case = f.base.join("PROBE").exists();
+    if !ignores_case {
+        let _ = fs::remove_dir_all(&f.base);
+        return;
+    }
+    f.file(b"foo.txt", None, b"one");
+    f.sync();
+    f.file(b"FOO.txt", None, b"two");
+    f.sync();
+    let h = f.host();
+    assert_eq!(fs::read_to_string(h.join("foo.txt")).unwrap(), "one");
+    assert_eq!(
+        fs::read_to_string(h.join("FOO.txt.lazaret-conflict")).unwrap(),
+        "two"
+    );
+    let lines = f.log.0.lock().unwrap().clone();
+    assert!(
+        lines.iter().any(|l| l.contains("has foo.txt already")),
+        "{lines:?}"
+    );
     let _ = fs::remove_dir_all(&f.base);
 }
 

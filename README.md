@@ -23,7 +23,8 @@ is inspected.
 
 ## What works today
 
-- The VM boots in well under a second (Cloud Hypervisor on KVM) and has **no network card**.
+- The VM boots in well under a second and has **no network card**. It runs on Cloud
+  Hypervisor and KVM on Linux, and on Apple's Virtualization framework on macOS.
 - Several machines, each with its own CPUs, memory and disks.
 - A read-only Debian base. Installed packages and other system changes go to their own disk,
   `/home` to another. `lazaret reset` throws the system changes away and keeps `/home`.
@@ -54,7 +55,7 @@ is inspected.
   `user` too, through the `kvm` group). Off by default: it gives the guest more of the host's
   KVM code to attack. The host needs nested KVM on (`/sys/module/kvm_intel/parameters/nested`,
   or `kvm_amd` on AMD). Machines inside it reach the network through its gateway, so the host's
-  firewall still decides.
+  firewall still decides. On macOS, nested VMs need an M3 or newer and macOS 15 or newer.
 - Locales: `C.UTF-8` by default, `en_US.UTF-8` is ready too. `sudo update-locale LANG=...`
   sets the default for new sessions, `sudo dpkg-reconfigure locales` adds others.
 - Copying in tmux reaches the host clipboard (OSC 52), as it does over ssh. The guest can set
@@ -63,7 +64,7 @@ is inspected.
   would then paste. If you don't trust a guest with that, set `clipboard = false` in
   `machine.toml`.
 - Reproducible builds: the same inputs give a byte-identical base image, init and release
-  binary.
+  binary on the same kind of computer. Each platform's release is built on that platform.
 
 ## Design
 
@@ -78,14 +79,28 @@ is inspected.
 
 ## Try it
 
-You need Linux on x86_64 with KVM. `lazaret` is a single command; get it one of three ways.
+You need Linux on x86_64 with KVM, or macOS 13 or newer on Apple silicon. `lazaret` is a single
+command; get it one of these ways.
 
 **Download it** from the [latest release](https://github.com/dusanx/lazaret/releases/latest)
-(runs on glibc 2.28 and newer: Debian 10, Ubuntu 20.04, RHEL 8 and later):
+(the Linux one runs on glibc 2.28 and newer: Debian 10, Ubuntu 20.04, RHEL 8 and later):
 
 ```
+# Linux:
 curl -fLo lazaret https://github.com/dusanx/lazaret/releases/latest/download/lazaret-x86_64-linux
 chmod +x lazaret              # then move it somewhere on your PATH, like ~/.local/bin
+```
+
+```
+# macOS:
+curl -fLo lazaret https://github.com/dusanx/lazaret/releases/latest/download/lazaret-aarch64-macos
+chmod +x lazaret              # then move it somewhere on your PATH, like ~/.local/bin
+```
+
+**Or, on a Mac, install it with [Homebrew](https://brew.sh)**, which gets the same file:
+
+```
+brew install dusanx/lazaret/lazaret
 ```
 
 **Or install it from crates.io** with cargo (needs [rustup](https://rustup.rs)):
@@ -94,6 +109,9 @@ chmod +x lazaret              # then move it somewhere on your PATH, like ~/.loc
 rustup target add x86_64-unknown-linux-musl     # the guest's init is built for it
 cargo install --locked lazaret                  # --locked: the dependency versions we tested
 ```
+
+On a Mac the target is `aarch64-unknown-linux-musl`, and cargo needs Xcode's command line tools
+(`xcode-select --install`), which also bring git and make for the next way.
 
 **Or build it from a clone** (needs git, make and rustup, which gets the pinned Rust by itself):
 
@@ -110,9 +128,10 @@ lazaret check
 ```
 
 On first use `lazaret` downloads about 130 MB of pinned, checksum-verified files: the
-hypervisor, a kernel and the Debian base image. The base is built reproducibly, and `lazaret`
-accepts it only if its sha256 matches the one it carries; `lazaret setup --build` builds it on
-your computer instead, to verify it. The release binary is reproducible too: `make
+hypervisor, a kernel and the Debian base image (on macOS the hypervisor is Apple's, so only the
+kernel and the base). The base is built reproducibly, and `lazaret` accepts it only if its
+sha256 matches the one it carries; on Linux, `lazaret setup --build` builds it on your computer
+instead, to verify it. The release binary is reproducible too: `make
 release-binary` at a release's tag gives the same sha256 as the release's `SHA256SUMS`.
 
 Create a machine and start it:
@@ -131,6 +150,27 @@ lazaret stop my-first-machine      # power off
 ```
 
 `lazaret --help` lists the commands.
+
+## On macOS
+
+Lazaret runs on Macs with Apple silicon the same way as on Linux: the same commands, machine
+folders and files in `~/.cache/lazaret`, `~/.local/share/lazaret` and `~/.config/lazaret` (not
+`~/Library`). What differs:
+
+- The hypervisor is Apple's Virtualization framework. Only signed programs may use it, so
+  `lazaret setup` keeps a signed copy of `lazaret`, `lazaret-vmm`, in `~/.cache/lazaret/runtime`
+  (signed on your Mac with `codesign`, which comes with macOS) and runs machines through it.
+  The copy follows `lazaret` when it changes.
+- If a browser downloaded `lazaret`, macOS blocks it at first: `xattr -d com.apple.quarantine
+  lazaret` lets it run. `curl` downloads don't need this.
+- `lazaret` downloads the base image: building it needs Linux. From a checkout, `make base`
+  builds it in a throwaway Lazaret machine instead, to check the download.
+- Nested VMs (`nested = true`) need an M3 or newer and macOS 15 or newer.
+- Firewall questions open in Lazaret's own window, no Python needed. Over SSH there is no
+  window, as it would show on a screen nobody is looking at; `LAZARET_DIALOG=1` shows it anyway.
+- Mac folders usually ignore case, so protected names match in any case and Unicode form:
+  `.GIT/hooks` is protected like `.git/hooks`.
+- Sockets of running machines go to `/tmp/lazaret-<uid>`, since macOS has no `XDG_RUNTIME_DIR`.
 
 ## Machines
 
@@ -229,7 +269,8 @@ it. The window needs GTK 4 for Python (`python3-gi` and GTK 4's introspection da
 it, Lazaret uses `zenity`. Buttons and keys count only after a second, and Enter or Space never
 answer, so typing elsewhere can't answer by accident. `LAZARET_DIALOG=gtk` or `zenity` picks
 one, `0` turns the window off. `lazaret check` shows which one you get. For window rules, the
-window's app id is `org.lazaret.Question`.
+window's app id is `org.lazaret.Question`. On macOS the window is Lazaret's own and needs
+nothing else ([On macOS](#on-macos)).
 
 <p align="center">
   <img src="doc/dialog.png" alt="Lazaret asking whether a machine may reach deb.debian.org"
@@ -325,8 +366,10 @@ syncs none.
   `.vscode` and `.idea` (editors), `.envrc` and `mise.toml` (shell), `.pre-commit-config.yaml` and
   `lefthook.yml` (commit hooks). A pattern like `a/b/c` matches at any depth and protects `c`, file
   or folder, and everything in it; `a` and `b` can't be swapped for a link or a file that would
-  point it somewhere else. Guest changes to protected paths are held, and the guest keeps its own
-  version; deletes pass, they run nothing. `lazaret held my-first-machine` lists held changes,
+  point it somewhere else. Names match regardless of case and Unicode form (`.GIT/hooks` too), as
+  macOS and other case-insensitive folders treat them as the same. Guest changes to protected paths
+  are held, and the guest keeps its own version; deletes pass, they run nothing.
+  `lazaret held my-first-machine` lists held changes,
   `lazaret accept my-first-machine project:.claude/settings.json` applies one (or a map, or all of
   them), and `lazaret drop my-first-machine` throws them away. Review before accepting all. To
   change the list for a map, set `protect-add = [...]` or `protect-remove = [...]`: the rest of the
@@ -369,28 +412,34 @@ On the host:
 - **A machine folder** holds `machine.toml`, `firewall.toml`, the disks, the guest log
   (`serial.log`), and `held/` once folders are synced. It is a complete backup of the machine.
   Copy it while the machine is stopped, with a tool that keeps sparse files
-  (`cp -a --sparse=always`, `rsync -aS`, `tar -S`), or the 32 GB disks become 32 GB files.
+  (`cp -a --sparse=always`, `rsync -aS`, `tar -S`; on macOS `cp -c`), or the 32 GB disks
+  become 32 GB files.
 - **Lazaret's files** (downloads, the base images, the hypervisor, kernel and initramfs) live
   in `~/.cache/lazaret`; set `LAZARET_CACHE` to move them. Removing them is safe: machines
   keep their own copy of their base, and `lazaret` gets the rest again when needed. The build
   environment is removed after each base build; set `LAZARET_KEEP_BUILDENV=1` to keep it
   while you work on the base scripts.
-- **Running machines** keep their sockets and folder locks in `$XDG_RUNTIME_DIR/lazaret`.
+- **Running machines** keep their sockets and folder locks in `$XDG_RUNTIME_DIR/lazaret`, or
+  in `/tmp/lazaret-<uid>` without it.
 
 ## What lazaret needs and does
 
 - **To run machines:** Linux 6.8 or newer (Cloud Hypervisor needs it), `/dev/kvm` access and
-  `curl`.
-- **To build the base image yourself** (not needed, `lazaret` downloads it): `bash`, `tar`,
-  `sha256sum`, `unshare` from util-linux 2.38 or newer, and `newuidmap`/`newgidmap` with a
-  subordinate uid/gid range for your user. No root needed. `lazaret check` tests all of this.
+  `curl`. On macOS: version 13 or newer on Apple silicon, `curl` and `codesign` (both come with
+  macOS).
+- **To build the base image yourself** (not needed, `lazaret` downloads it; on a Mac `make
+  base` does it in a Lazaret machine): `bash`, `tar`, `sha256sum`, `unshare` from util-linux
+  2.38 or newer, and `newuidmap`/`newgidmap` with a subordinate uid/gid range for your user. No
+  root needed. `lazaret check` tests all of this.
 - **To build `lazaret`:** [rustup](https://rustup.rs) and the `x86_64-unknown-linux-musl`
-  target. `lazaret-init`, which runs inside the guest, is built for it and embedded in
-  `lazaret`, so the two always match.
+  target (`aarch64-unknown-linux-musl` on a Mac, plus Xcode's command line tools).
+  `lazaret-init`, which runs inside the guest, is built for it and embedded in `lazaret`, so
+  the two always match.
 - **Downloads** (listed with their sha256 in
   [`crates/lazaret/src/downloads.txt`](crates/lazaret/src/downloads.txt)):
-  Cloud Hypervisor, its prebuilt guest kernel, and the base image from this project's GitHub
-  releases. To build the base, also the official Debian rootfs, used as a build environment.
+  Cloud Hypervisor (Linux only), its prebuilt guest kernel for x86_64 or arm64, and the base
+  image from this project's GitHub releases. To build the base, also the official Debian
+  rootfs, used as a build environment.
 - **The base** is built with Debian's own tools inside that build environment (a rootless user
   namespace), from a pinned Debian snapshot, and checked against the sha256 `lazaret` carries,
   whether downloaded or built. Nothing is installed on your system.
@@ -404,7 +453,7 @@ On the host:
 
 Roughly in this order, and changed by what real use asks for:
 
-- macOS on Apple Silicon.
+- Linux on arm64 hosts (the guest side already runs on arm64).
 - Windows, most likely through WSL 2, which can give its Linux KVM (nested virtualization).
 - Copies of the downloads (hypervisor, kernel, Debian rootfs) in this project's releases, so
   `lazaret` doesn't depend on other projects keeping their files.
@@ -422,18 +471,21 @@ builds it and runs `lazaret check`. `make` lists the targets.
 `make test` runs what CI would: formatting, clippy for the host and the guest target, unit
 tests, and checks of the scripts (with shellcheck, if installed).
 
-`make release-binary` makes the build that releases ship: linked against glibc 2.28 with
-cargo-zigbuild and a pinned Zig ([`scripts/release-tools.txt`](scripts/release-tools.txt)),
-with paths remapped so the same source gives the same bytes on every machine. It prints the
-sha256, so you can check a released binary by building its tag. It also writes the
-third-party license notices that go with the binary (cargo-about). It needs `xz` and `objdump`
-(binutils).
+`make release-binary` makes the build that releases ship, for the platform it runs on, with
+paths remapped so the same source gives the same bytes on every machine of that kind. On Linux
+it is linked against glibc 2.28 with cargo-zigbuild and a pinned Zig
+([`scripts/release-tools.txt`](scripts/release-tools.txt)), and needs `xz` and `objdump`
+(binutils). On a Mac it is built for macOS 13 and newer. It prints the sha256, so you can check
+a released binary by building its tag, and writes the third-party license notices that go with
+the binary (cargo-about).
 
 The base image is pinned: `lazaret` builds or downloads it, and accepts it only if its sha256
-matches `crates/lazaret/src/build/base.sha256`. After changing the base scripts in
-`crates/lazaret/src/build/`, `make base` builds the new base, accepts it and prints its
-sha256; put that hash in `base.sha256` and run `make build`. Until then, `lazaret` uses the new
-base only with `LAZARET_UNPINNED_BASE=1` set.
+matches `crates/lazaret/src/build/base-amd64.sha256` (`base-arm64.sha256` on arm64). After
+changing the base scripts in `crates/lazaret/src/build/`, `make base` builds the new base,
+accepts it and prints its sha256 and where it is; put that hash in the pin file and run `make
+build`. Until then, `lazaret` uses the new base only with `LAZARET_UNPINNED_BASE=1` set. `make
+base TWICE=1` builds it twice and checks both give the same sha256. On a Mac, `make base` runs
+the build in a throwaway Lazaret machine that may reach only Debian's servers.
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
 
@@ -443,7 +495,7 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 | --- | --- |
 | `crates/lazaret-init` | PID 1 inside the guest (static musl binary) |
 | `crates/lazaret-proto` | Messages between host and guest |
-| `crates/lazaret` | The `lazaret` command: machines, start, attach, output filter; builds init into itself (`build.rs`) and embeds the base build scripts (`src/build/`) |
+| `crates/lazaret` | The `lazaret` command: machines, start, attach, output filter; builds init into itself (`build.rs`) and embeds the base build scripts (`src/build/`); on macOS also the hypervisor (`vz.rs`) and the question window |
 | `crates/lazaret-sync` | Folder sync, the same engine on host and guest |
 | `crates/lazaret-gateway` | Host side of the guest's network (HTTP proxy) |
 | `scripts/` | Developer tooling used by the `Makefile` (tests, cleaning) |

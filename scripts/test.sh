@@ -5,14 +5,24 @@ set -euo pipefail
 source "$(dirname "$0")/../crates/lazaret/src/build/common.sh"
 
 cd "$(dirname "$0")/.."
+# The guest has this computer's arch. lazaret-init builds for Linux only: on macOS it is
+# checked for the guest alone.
+case $ARCH in
+amd64) GUEST=x86_64-unknown-linux-musl ;;
+arm64) GUEST=aarch64-unknown-linux-musl ;;
+esac
+HOST=(--workspace)
+if [ "$(uname -s)" = Darwin ]; then
+    HOST+=(--exclude lazaret-init)
+fi
 step "Formatting"
 cargo fmt --all --check
 step "Clippy (host)"
-cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked "${HOST[@]}" --all-targets -- -D warnings
 step "Clippy (guest init, musl)"
-cargo clippy --locked --target x86_64-unknown-linux-musl -p lazaret-init -- -D warnings
+cargo clippy --locked --target "$GUEST" -p lazaret-init -- -D warnings
 step "Unit tests"
-cargo test --locked --workspace --quiet
+cargo test --locked "${HOST[@]}" --quiet
 step "Script syntax"
 B=crates/lazaret/src/build
 for f in scripts/*.sh $B/*.sh; do bash -n "$f"; done

@@ -40,6 +40,7 @@ const TYPE_SETUP: u8 = 8;
 const TYPE_SETUP_DONE: u8 = 9;
 const TYPE_BOOT: u8 = 10;
 const TYPE_BOOTED: u8 = 11;
+const TYPE_TIME: u8 = 12;
 
 /// Most items in one Setup, longest environment value and file content.
 pub const MAX_SETUP_ITEMS: usize = 32;
@@ -89,6 +90,9 @@ pub enum Frame {
     Boot,
     /// Guest to host, reply to Boot: whether there was a script to start.
     Booted(bool),
+    /// Host to guest, control port: the host's clock, nanoseconds since 1970. Sent at boot
+    /// and after the host slept.
+    Time(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,6 +307,7 @@ impl Frame {
             Frame::SetupDone => (TYPE_SETUP_DONE, Cow::Borrowed(&[])),
             Frame::Boot => (TYPE_BOOT, Cow::Borrowed(&[])),
             Frame::Booted(started) => (TYPE_BOOTED, vec![u8::from(*started)].into()),
+            Frame::Time(ns) => (TYPE_TIME, ns.to_be_bytes().to_vec().into()),
         };
         frame_bytes(frame_type, &payload)
     }
@@ -374,6 +379,10 @@ impl Frame {
                 [1] => Ok(Frame::Booted(true)),
                 _ => Err(bad_length()),
             },
+            TYPE_TIME => {
+                let p: [u8; 8] = payload.as_slice().try_into().map_err(|_| bad_length())?;
+                Ok(Frame::Time(u64::from_be_bytes(p)))
+            }
             other => Err(Error::UnknownType(other)),
         }
     }
@@ -531,6 +540,7 @@ mod tests {
         roundtrip(Frame::Boot);
         roundtrip(Frame::Booted(false));
         roundtrip(Frame::Booted(true));
+        roundtrip(Frame::Time(1_797_843_411_512_000_182));
         roundtrip(Frame::Setup(Vec::new()));
         roundtrip(Frame::Setup(vec![
             SetupItem::Env {
@@ -662,7 +672,12 @@ mod tests {
 
     #[test]
     fn wrong_fixed_lengths() {
-        for (frame_type, len) in [(TYPE_RESIZE, 3), (TYPE_EXIT, 5), (TYPE_SHUTDOWN, 1)] {
+        for (frame_type, len) in [
+            (TYPE_RESIZE, 3),
+            (TYPE_EXIT, 5),
+            (TYPE_SHUTDOWN, 1),
+            (TYPE_TIME, 7),
+        ] {
             let mut bytes = vec![frame_type, 0, 0, 0, len as u8];
             bytes.extend(vec![0; len]);
             assert!(matches!(

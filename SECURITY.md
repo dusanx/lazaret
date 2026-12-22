@@ -4,7 +4,7 @@ Lazaret is a security tool, so reports about it are especially welcome.
 
 ## Status
 
-Lazaret is experimental. Known gaps are listed in the README; please don't report those as
+Lazaret is early software. Known gaps are listed in the README; please don't report those as
 vulnerabilities, but do tell us if you find a way they are worse than described.
 
 ## Reporting a vulnerability

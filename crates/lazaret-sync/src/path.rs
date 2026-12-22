@@ -64,45 +64,62 @@ pub fn show(path: &[u8]) -> String {
     s
 }
 
+/// A name as case- and normalization-insensitive filesystems (APFS, HFS+, NTFS, ext4 casefold)
+/// may see it, made broader rather than narrower: a protected name must never be missed.
+/// Canonical decomposition, full case mapping, no HFS+ ignorable code points, no trailing dots
+/// or spaces (Windows). Names that are not UTF-8 stay as they are.
+pub fn fold(name: &[u8]) -> Vec<u8> {
+    use unicode_normalization::UnicodeNormalization;
+    let Ok(s) = std::str::from_utf8(name) else {
+        return name.to_vec();
+    };
+    let ignorable = |c: char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
+    let mapped: String = s
+        .nfd()
+        .filter(|&c| !ignorable(c))
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect();
+    let folded: String = mapped.nfd().collect();
+    folded.trim_end_matches(['.', ' ']).as_bytes().to_vec()
+}
+
 /// Protected paths. A pattern like "a/b/c" matches at any depth and protects c, file or folder,
 /// and everything in it; a and b can't be swapped for a link or a file that would point it
-/// somewhere else.
+/// somewhere else. Names match folded (see fold).
 #[derive(Debug, Clone, Default)]
-pub struct Protect(Vec<Vec<Vec<u8>>>);
+pub struct Protect {
+    shown: Vec<String>,
+    folded: Vec<Vec<Vec<u8>>>,
+}
 
 impl Protect {
     pub fn new(patterns: &[String]) -> Result<Protect, String> {
-        let mut out = Vec::new();
+        let mut out = Protect::default();
         for p in patterns {
             let p = p.trim_matches('/');
             if !valid(p.as_bytes()) {
                 return Err(format!("protect: not a relative path: {p:?}"));
             }
-            out.push(
-                p.as_bytes()
-                    .split(|&b| b == b'/')
-                    .map(<[u8]>::to_vec)
-                    .collect(),
-            );
+            out.shown.push(p.to_string());
+            out.folded
+                .push(p.as_bytes().split(|&b| b == b'/').map(fold).collect());
         }
-        Ok(Protect(out))
+        Ok(out)
     }
 
     /// The patterns as written, for showing.
     pub fn patterns(&self) -> Vec<String> {
-        self.0
-            .iter()
-            .map(|p| String::from_utf8_lossy(&p.join(&b'/')).into_owned())
-            .collect()
+        self.shown.clone()
     }
 
     /// Is a file or symlink at `path` protected? Directories never are.
     pub fn holds(&self, path: &[u8]) -> bool {
-        let names: Vec<&[u8]> = path.split(|&b| b == b'/').collect();
-        self.0.iter().any(|pat| {
+        let names: Vec<Vec<u8>> = path.split(|&b| b == b'/').map(fold).collect();
+        self.folded.iter().any(|pat| {
             (0..names.len()).any(|start| {
                 let rest = &names[start..];
-                rest.iter().zip(pat).all(|(a, b)| *a == b.as_slice())
+                rest.iter().zip(pat).all(|(a, b)| a == b)
             })
         })
     }
@@ -138,6 +155,21 @@ mod tests {
     }
 
     #[test]
+    fn folding() {
+        let f = |s: &str| String::from_utf8(fold(s.as_bytes())).unwrap();
+        assert_eq!(f(".Git"), ".git");
+        assert_eq!(f("lefthoo\u{212a}.yml"), "lefthook.yml");
+        assert_eq!(f(".v\u{17f}code"), ".vscode");
+        assert_eq!(f("Stra\u{df}e"), "strasse");
+        assert_eq!(f(".git\u{200d}"), ".git");
+        assert_eq!(f(".git. ."), ".git");
+        assert_eq!(f("caf\u{e9}"), f("cafe\u{301}"));
+        assert_eq!(f("CAF\u{c9}"), f("cafe\u{301}"));
+        assert_ne!(f(".git"), f(".gi"));
+        assert_eq!(fold(b"\xff.GIT"), b"\xff.GIT");
+    }
+
+    #[test]
     fn protect() {
         let p = Protect::new(&[".git/config".into(), ".git/hooks".into()]).unwrap();
         assert!(p.holds(b".git/config"));
@@ -149,6 +181,8 @@ mod tests {
         assert!(!p.holds(b".git/objects/ab/cd"));
         assert!(!p.holds(b"git/config"));
         assert!(!p.holds(b".gitignore"));
+        assert!(p.holds(b".GIT/Hooks/x"));
+        assert!(!p.holds(b".gitx/config"));
         assert!(Protect::new(&["../x".into()]).is_err());
         assert!(!Protect::new(&[]).unwrap().holds(b".git"));
     }

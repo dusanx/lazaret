@@ -1,6 +1,6 @@
-//! File operations confined to one directory tree. Every path is resolved with openat2 and
-//! RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS, and the last name is used with *at calls that never
-//! follow symlinks, so nothing a peer sends can reach outside the tree.
+//! File operations confined to one directory tree. Every path is resolved without following
+//! any symlink and without leaving the tree (open_beneath), and the last name is used with *at
+//! calls that never follow symlinks, so nothing a peer sends can reach outside the tree.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -10,18 +10,53 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::Timespec;
 use rustix::fs::{
-    AtFlags, CWD, Dir, FileType, Gid, Mode, OFlags, RenameFlags, ResolveFlags, Stat, Timestamps,
-    Uid, chownat, fchmod, fchown, fstat, futimens, mkdirat, openat, openat2, readlinkat,
-    renameat_with, statat, symlinkat, unlinkat,
+    AtFlags, CWD, Dir, FileType, Gid, Mode, OFlags, RawMode, RenameFlags, Stat, Timestamps, Uid,
+    chownat, fchmod, fchown, fstat, futimens, mkdirat, openat, readlinkat, renameat_with, statat,
+    symlinkat, unlinkat,
 };
 use rustix::io::Errno;
 
 use crate::path::{self, TEMP_PREFIX};
 use crate::sig::{self, Sig};
 
-const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
-    .union(ResolveFlags::NO_SYMLINKS)
-    .union(ResolveFlags::NO_MAGICLINKS);
+const DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// Opens the directory `rel` under `dir` ("" is `dir` itself). Fails on any symlink on the way
+/// and on anything that would leave `dir`.
+#[cfg(target_os = "linux")]
+fn open_beneath(dir: &OwnedFd, rel: &[u8]) -> Result<OwnedFd, Errno> {
+    use rustix::fs::{ResolveFlags, openat2};
+    let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let rel: &[u8] = if rel.is_empty() { b"." } else { rel };
+    openat2(dir, rel, DIR_FLAGS, Mode::empty(), resolve)
+}
+
+/// No openat2 here: one name at a time, each opened without following a symlink.
+#[cfg(not(target_os = "linux"))]
+fn open_beneath(dir: &OwnedFd, rel: &[u8]) -> Result<OwnedFd, Errno> {
+    let mut fd = openat(dir, ".", DIR_FLAGS, Mode::empty())?;
+    if rel.is_empty() {
+        return Ok(fd);
+    }
+    for name in rel.split(|&b| b == b'/') {
+        if name.is_empty() || name == b"." || name == b".." {
+            return Err(Errno::XDEV);
+        }
+        fd = openat(&fd, name, DIR_FLAGS, Mode::empty())?;
+    }
+    Ok(fd)
+}
+
+/// The map's own folder: its path is the user's, so it may be or pass through a symlink.
+#[cfg(target_os = "linux")]
+const ROOT_FLAGS: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+#[cfg(not(target_os = "linux"))]
+const ROOT_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -36,15 +71,23 @@ pub struct Key {
 }
 
 impl Key {
+    // The field types differ between Linux and macOS.
+    #[allow(clippy::unnecessary_cast)]
     pub fn of(st: &Stat) -> Key {
         Key {
             ino: st.st_ino,
             size: st.st_size,
-            mtime: (st.st_mtime, st.st_mtime_nsec),
-            ctime: (st.st_ctime, st.st_ctime_nsec),
-            mode: st.st_mode,
+            mtime: (st.st_mtime as i64, st.st_mtime_nsec as u64),
+            ctime: (st.st_ctime as i64, st.st_ctime_nsec as u64),
+            mode: mode(st),
         }
     }
+}
+
+/// The mode bits (u16 on macOS).
+#[allow(clippy::unnecessary_cast)]
+pub fn mode(st: &Stat) -> u32 {
+    st.st_mode as u32
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,22 +118,13 @@ pub struct Root {
     owner: Option<(u32, u32)>,
 }
 
-fn arg(rel: &[u8]) -> &[u8] {
-    if rel.is_empty() { b"." } else { rel }
-}
-
 fn missing(e: Errno) -> bool {
     e == Errno::NOENT || e == Errno::NOTDIR
 }
 
 impl Root {
     pub fn open(path: &Path, owner: Option<(u32, u32)>) -> io::Result<Root> {
-        let fd = openat(
-            CWD,
-            path,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
+        let fd = openat(CWD, path, ROOT_FLAGS, Mode::empty())?;
         Ok(Root {
             fd,
             path: path.to_path_buf(),
@@ -100,13 +134,7 @@ impl Root {
 
     /// Opens a directory of the tree for reading ("" is the root).
     pub fn dir(&self, rel: &[u8]) -> Result<OwnedFd, Errno> {
-        openat2(
-            &self.fd,
-            arg(rel),
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-            RESOLVE,
-        )
+        open_beneath(&self.fd, rel)
     }
 
     /// The directory holding `path` and its last name; missing directories are made if
@@ -139,13 +167,7 @@ impl Root {
                 Err(e) if e == Errno::EXIST => {}
                 Err(e) => return Err(e),
             }
-            fd = openat2(
-                &fd,
-                name,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-                RESOLVE,
-            )?;
+            fd = open_beneath(&fd, name)?;
         }
         Ok(fd)
     }
@@ -385,8 +407,9 @@ pub fn host_mode(old: u32, exec: bool) -> u32 {
     }
 }
 
+#[allow(clippy::unnecessary_cast)]
 pub fn chmod(f: &File, mode: u32) -> Result<(), Errno> {
-    fchmod(f.as_fd(), Mode::from_raw_mode(mode))
+    fchmod(f.as_fd(), Mode::from_raw_mode(mode as RawMode))
 }
 
 pub fn read_some(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {

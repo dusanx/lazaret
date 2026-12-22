@@ -29,13 +29,18 @@ GROUPS = [
 CSS = """
 .host { font-size: 150%; font-weight: bold; }
 .dim { opacity: 0.7; }
-/* Red to green, strongest at the ends: the answers that last. */
-button.D { background: #c01c28; color: white; }
-button.d { background: alpha(#e01b24, 0.45); }
-button.R { background: alpha(#e01b24, 0.22); }
-button.r { background: alpha(#2ec27e, 0.25); }
-button.a { background: alpha(#26a269, 0.5); }
-button.A { background: #1a7f4b; color: white; }
+/* Some themes colour labels themselves, black in an unfocused window (Breeze). */
+label { color: inherit; }
+/* Red to green, strongest at the ends: the answers that last. Solid, so every theme shows
+   the same; question.rs has the same colours. */
+button.D { background: #c01c28; }
+button.d { background: #80272b; }
+button.R { background: #582c2e; }
+button.r { background: #315544; }
+button.a { background: #2c694d; }
+button.A { background: #1a7f4b; }
+button.answer { color: white; text-shadow: none; border: none; box-shadow: none;
+                outline: none; }
 button:hover { filter: brightness(1.1); }
 /* Off while the checkbox is ticked; before the first second all are, so not there. */
 button.off { opacity: 0.3; }
@@ -70,7 +75,7 @@ def activate(app):
                                               Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
     # Centred, so a window made taller than this (by the window manager) stays balanced.
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=18,
-                  margin_bottom=22, margin_start=18, margin_end=18,
+                  margin_bottom=20, margin_start=18, margin_end=18,
                   valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
     who = Gtk.Label()
     who.set_markup(f"Lazaret machine <b>{GLib.markup_escape_text(machine)}</b> wants to reach")
@@ -120,6 +125,7 @@ def activate(app):
             # Never focused, so Enter and Space can't press one.
             b.set_focusable(False)
             b.connect("clicked", lambda _b, k=key: answer(k))
+            b.add_css_class("answer")
             b.add_css_class(key)
             line.append(b)
             buttons.append((b, key))

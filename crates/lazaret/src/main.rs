@@ -25,11 +25,18 @@ mod initramfs;
 mod machine;
 mod maps;
 mod paths;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod question;
 mod resize;
 mod secrets;
 mod start;
 mod sync;
 mod text;
+// The only module with unsafe code outside small ioctl helpers: Apple's framework API.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod vz;
 
 // Only for build.rs, which embeds init (see there).
 use lazaret_init as _;
@@ -84,8 +91,7 @@ Options:
 #[command(
     name = "lazaret",
     version,
-    about = "Run programs in a small VM; network, credentials and files cross only under control.\n\
-             Experimental.",
+    about = "Run programs in a small VM; network, credentials and files cross only under control.",
     help_template = HELP_TEMPLATE
 )]
 struct Cli {
@@ -239,7 +245,23 @@ enum Cmd {
     },
 }
 
+/// Whether this program was started under another name: the helpers on macOS.
+#[cfg(target_os = "macos")]
+fn started_as(name: &str) -> bool {
+    std::env::args_os()
+        .next()
+        .is_some_and(|a| std::path::Path::new(&a).file_name() == Some(name.as_ref()))
+}
+
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if started_as(vz::NAME) {
+        return vz::main();
+    }
+    #[cfg(target_os = "macos")]
+    if started_as(question::NAME) {
+        return question::main();
+    }
     let cli = Cli::parse();
     match run(cli.command) {
         Ok(code) => code,
@@ -393,9 +415,12 @@ fn wait_for_copies(m: &Machine) -> Result<(), String> {
 fn stop(m: &Machine) -> Result<(), String> {
     // Long enough for the guest to sync its last changes to folders.
     const WAIT: Duration = Duration::from_secs(60);
-    control::shutdown(&m.running_socket()?)?;
+    let socket = m.running_socket()?;
+    let pid = m.vm_pid();
+    control::shutdown(&socket)?;
     let since = Instant::now();
-    while m.running() {
+    // A new start of the machine writes another pid: the one asked to stop is gone.
+    while m.running() && m.vm_pid() == pid {
         if since.elapsed() > WAIT {
             return Err(format!(
                 "{} did not stop within {}s; Ctrl-C in its start terminal kills it",

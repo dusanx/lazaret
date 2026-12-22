@@ -88,14 +88,20 @@ pub fn run(quiet: bool) -> bool {
     };
     r.heading("To run machines");
     r.check(platform());
+    #[cfg(target_os = "linux")]
     r.check(kvm());
+    #[cfg(target_os = "macos")]
+    macos(&mut r);
     r.check(tool(
         "curl",
         "curl",
         "it downloads the hypervisor, the kernel and the base",
     ));
     r.check(free_space());
-    if crate::base::needs_no_build() {
+    if cfg!(target_os = "macos") {
+        r.heading("\nThe base image");
+        r.note(true, "downloaded: building it needs Linux", &[]);
+    } else if crate::base::needs_no_build() {
         r.heading(
             "\nTo build the base image yourself (not needed: lazaret has the base or downloads it)",
         );
@@ -103,8 +109,10 @@ pub fn run(quiet: bool) -> bool {
     } else {
         r.heading("\nTo build the base image");
     }
-    for c in build_checks() {
-        r.check(c);
+    if !cfg!(target_os = "macos") {
+        for c in build_checks() {
+            r.check(c);
+        }
     }
     questions(&r);
     if r.failed == 0 {
@@ -147,17 +155,77 @@ pub fn ready_to_build() -> Result<(), String> {
 }
 
 fn platform() -> Check {
-    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    if os == "linux" && arch == "x86_64" {
-        Ok("Linux on x86_64".into())
-    } else {
-        Err((
-            format!("Linux on x86_64 is required (this is {os} on {arch})"),
-            vec!["macOS, Windows and arm64 are planned but not supported yet.".into()],
-        ))
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => Ok("Linux on x86_64".into()),
+        ("macos", "aarch64") => Ok("macOS on Apple silicon".into()),
+        (os, arch) => Err((
+            format!(
+                "Linux on x86_64 or macOS on Apple silicon is required (this is {os} on {arch})"
+            ),
+            vec!["Linux on arm64 and Windows are planned but not supported yet.".into()],
+        )),
     }
 }
 
+/// Oldest macOS lazaret runs on (the framework calls it makes need 12.3; tested on 26).
+#[cfg(target_os = "macos")]
+const MIN_MACOS: (u32, u32) = (13, 0);
+
+#[cfg(target_os = "macos")]
+fn macos_version() -> Option<(u32, u32)> {
+    let v = output("/usr/bin/sw_vers", &["-productVersion"])?;
+    let mut parts = v.split('.').map(|p| p.parse::<u32>().ok());
+    Some((parts.next()??, parts.next().flatten().unwrap_or(0)))
+}
+
+/// Whether this Mac can run nested VMs; the framework answers only from macOS 15 on.
+#[cfg(target_os = "macos")]
+pub fn nested_supported() -> bool {
+    macos_version().is_some_and(|v| v >= (15, 0)) && crate::vz::nested_supported()
+}
+
+#[cfg(target_os = "macos")]
+fn macos(r: &mut Report) {
+    let version = macos_version();
+    r.check(match version {
+        Some(v) if v >= MIN_MACOS => Ok(format!("macOS {}.{}", v.0, v.1)),
+        Some(v) => Err((
+            format!(
+                "macOS {}.{} is too old; lazaret needs {}.{} or newer",
+                v.0, v.1, MIN_MACOS.0, MIN_MACOS.1
+            ),
+            vec![],
+        )),
+        None => Err(("can't tell the macOS version (sw_vers)".into(), vec![])),
+    });
+    r.check(
+        if output("/usr/sbin/sysctl", &["-n", "kern.hv_support"]).as_deref() == Some("1") {
+            Ok("hardware virtualization (Hypervisor framework)".into())
+        } else {
+            Err((
+                "hardware virtualization is not available (kern.hv_support is not 1)".into(),
+                vec!["Inside a VM, macOS can't run VMs of its own.".into()],
+            ))
+        },
+    );
+    r.check(if std::path::Path::new("/usr/bin/codesign").is_file() {
+        Ok("codesign (signs lazaret-vmm for Apple's Virtualization framework)".into())
+    } else {
+        Err(("/usr/bin/codesign not found".into(), vec![]))
+    });
+    let nested = nested_supported();
+    r.note(
+        nested,
+        if nested {
+            "nested VMs (nested = true) are possible"
+        } else {
+            "nested VMs (nested = true) need an M3 or newer and macOS 15 or newer"
+        },
+        &[],
+    );
+}
+
+#[cfg(target_os = "linux")]
 fn kvm() -> Check {
     let kvm = std::path::Path::new("/dev/kvm");
     if !kvm.exists() {
@@ -400,8 +468,25 @@ fn user() -> String {
     std::env::var("USER").unwrap_or_else(|_| rustix::process::getuid().as_raw().to_string())
 }
 
-/// An install command for the package with a tool, for the distribution family found.
 /// How firewall questions will show: what 'lazaret start' itself picks (ask::dialog).
+#[cfg(target_os = "macos")]
+fn questions(r: &Report) {
+    r.heading("\nFirewall questions (optional; the start terminal always works)");
+    let window = crate::ask::dialog().is_some();
+    r.note(
+        window,
+        if window {
+            "in Lazaret's window"
+        } else if std::env::var_os("SSH_CONNECTION").is_some() {
+            "in the start terminal only: logged in over SSH (LAZARET_DIALOG=1 shows the window)"
+        } else {
+            "in the start terminal only: windows turned off (LAZARET_DIALOG=0)"
+        },
+        &[],
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
 fn questions(r: &Report) {
     use crate::ask::Dialog;
     r.heading("\nFirewall questions (optional; the start terminal always works)");
@@ -451,6 +536,7 @@ fn questions(r: &Report) {
     }
 }
 
+/// An install command for the package with a tool, for the distribution family found.
 fn install_hint(debian: &str, fedora: &str, arch: &str) -> String {
     if in_path("apt-get").is_some() {
         format!("Install: sudo apt-get install {debian}")

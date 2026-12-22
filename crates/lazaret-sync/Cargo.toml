@@ -10,6 +10,14 @@ repository.workspace = true
 [dependencies]
 lazaret-proto.workspace = true
 rustix = { workspace = true, features = ["event", "fs"] }
+# Protected names are matched as case- and normalization-insensitive filesystems see them.
+unicode-normalization = "0.1.26"
+
+# The watcher on macOS (watch.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFString"] }
+objc2-core-services = { version = "0.3.2", default-features = false, features = ["std", "FSEvents", "dispatch2"] }
 
 [lints]
 workspace = true

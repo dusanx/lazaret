@@ -6,9 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const TARGET: &str = "x86_64-unknown-linux-musl";
-
 fn main() {
+    // The guest runs on the host's architecture.
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH");
+    let target = format!("{arch}-unknown-linux-musl");
+    let target = target.as_str();
     let source = PathBuf::from(env::var("DEP_LAZARET_INIT_SOURCE").expect("lazaret-init source"));
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let target_dir = out.join("init-target");
@@ -17,10 +19,10 @@ fn main() {
     let cargo_home = env::var("CARGO_HOME")
         .unwrap_or_else(|_| format!("{}/.cargo", env::var("HOME").unwrap_or_default()));
 
-    if !has_target(&rustc) {
+    if !has_target(&rustc, target) {
         panic!(
-            "\n\nThe Rust target {TARGET} is missing; lazaret-init is built for it.\n\
-             Add it with:  rustup target add {TARGET}\n\n"
+            "\n\nThe Rust target {target} is missing; lazaret-init is built for it.\n\
+             Add it with:  rustup target add {target}\n\n"
         );
     }
 
@@ -51,6 +53,10 @@ fn main() {
             cargo.env_remove(&key);
         }
     }
+    if arch == "aarch64" {
+        // No musl cross linker needed: rust-lld comes with rustup.
+        cargo.env("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld");
+    }
     let status = cargo
         .env("RUSTC", &rustc)
         .env(
@@ -63,7 +69,7 @@ fn main() {
         .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
         .env("CARGO_PROFILE_RELEASE_STRIP", "true")
         .args(["build", "--release", "--locked", "--bin", "lazaret-init"])
-        .args(["--target", TARGET])
+        .args(["--target", target])
         .arg("--manifest-path")
         .arg(source.join("Cargo.toml"))
         .arg("--target-dir")
@@ -72,7 +78,7 @@ fn main() {
         .expect("run cargo for lazaret-init");
     assert!(status.success(), "building lazaret-init failed");
 
-    let built = target_dir.join(TARGET).join("release");
+    let built = target_dir.join(target).join("release");
     fs::copy(built.join("lazaret-init"), out.join("lazaret-init")).expect("copy lazaret-init");
     // Cargo's list of every file that went into init: rebuild when any of them changes.
     let deps = fs::read_to_string(built.join("lazaret-init.d")).expect("lazaret-init.d");
@@ -88,14 +94,14 @@ fn main() {
     }
 }
 
-fn has_target(rustc: &str) -> bool {
+fn has_target(rustc: &str, target: &str) -> bool {
     let Ok(out) = Command::new(rustc).args(["--print", "sysroot"]).output() else {
         return false;
     };
     let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_string();
     Path::new(&sysroot)
         .join("lib/rustlib")
-        .join(TARGET)
+        .join(target)
         .is_dir()
 }
 

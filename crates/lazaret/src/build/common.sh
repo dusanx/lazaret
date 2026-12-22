@@ -19,9 +19,19 @@ OUT_DIR=$LAZARET_CACHE/out
 RUNTIME_DIR=$LAZARET_CACHE/runtime
 BASES_DIR=$LAZARET_CACHE/bases
 
-DEBIAN_ROOTFS=$DOWNLOADS/debian-trixie-amd64-rootfs-20261123.tar.gz
+# The base is built for the arch of this computer (macOS says arm64, Linux aarch64).
+case $(uname -m) in
+x86_64) ARCH=amd64 ;;
+aarch64 | arm64) ARCH=arm64 ;;
+*)
+    echo "error: no base build for $(uname -m)" >&2
+    exit 1
+    ;;
+esac
+DEBIAN_ROOTFS=$DOWNLOADS/debian-trixie-$ARCH-rootfs-20261123.tar.gz
 SNAPSHOT=20261123T000000Z
-SNAPSHOT_EPOCH=$(date -u -d 2026-11-23 +%s)
+# 2026-11-23 00:00 UTC, the snapshot date.
+SNAPSHOT_EPOCH=1795392000
 
 BASE_IMG=$OUT_DIR/base.ext4
 BASE_SUM=$OUT_DIR/base.sha256
@@ -80,7 +90,13 @@ chroot_buildenv() {
 
 # Remove a directory that may hold files owned by mapped user ids.
 remove_tree() {
-    if [ -e "$1" ]; then
+    if [ ! -e "$1" ]; then
+        return
+    fi
+    # Only Linux builds leave such files; macOS has no unshare.
+    if [ "$(uname -s)" = Linux ]; then
         in_userns "rm -rf '$1'"
+    else
+        rm -rf "$1"
     fi
 }

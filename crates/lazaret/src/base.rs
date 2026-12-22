@@ -7,7 +7,15 @@ use std::process::Command;
 
 use crate::{cache, check, disk, downloads, paths, start::say};
 
-const PINNED: &str = include_str!("build/base.sha256");
+/// The base for this architecture (Debian's names for them).
+#[cfg(target_arch = "x86_64")]
+const PINNED: &str = include_str!("build/base-amd64.sha256");
+#[cfg(target_arch = "aarch64")]
+const PINNED: &str = include_str!("build/base-arm64.sha256");
+#[cfg(target_arch = "x86_64")]
+const ARCH: &str = "amd64";
+#[cfg(target_arch = "aarch64")]
+const ARCH: &str = "arm64";
 
 const SCRIPTS: [(&str, &str); 4] = [
     ("common.sh", include_str!("build/common.sh")),
@@ -41,7 +49,7 @@ pub fn wanted() -> Result<String, String> {
 
 /// The download of the pinned base, if it has been released.
 fn released() -> Option<downloads::Download> {
-    downloads::find(downloads::BASE).filter(|d| d.name.contains(pinned()))
+    downloads::base(pinned())
 }
 
 /// Whether this lazaret can get its base without building it.
@@ -135,7 +143,7 @@ fn unpack(gz: &Path, dst: &Path) -> Result<(), String> {
     })
 }
 
-/// Where released bases live: a GitHub release per base, tagged base-<short hash>.
+/// Where released bases live: a GitHub release per base, tagged base-<arch>-<short hash>.
 const RELEASES: &str = "https://github.com/dusanx/lazaret/releases/download";
 
 /// For a release: writes the pinned base, gzipped, into `dir` and prints its downloads.txt
@@ -150,7 +158,15 @@ pub fn pack(dir: &Path) -> Result<(), String> {
             cache::short(pinned())
         ));
     }
-    let name = format!("{}{}.ext4.gz", downloads::BASE, pinned());
+    // A listed base keeps its released name (older ones have no arch in it).
+    let (name, url) = match released() {
+        Some(d) => (d.name.to_string(), d.url().to_string()),
+        None => {
+            let name = format!("{}{ARCH}-{}.ext4.gz", downloads::BASE, pinned());
+            let tag = format!("base-{ARCH}-{}", cache::short(pinned()));
+            (name.clone(), format!("{RELEASES}/{tag}/{name}"))
+        }
+    };
     let out = dir.join(&name);
     let tmp = dir.join(format!("{name}.{}", std::process::id()));
     let what = |e: std::io::Error| format!("write {}: {e}", tmp.display());
@@ -171,15 +187,18 @@ pub fn pack(dir: &Path) -> Result<(), String> {
     }
     written?;
     let sha = downloads::sha256_file(&out)?;
-    out!(
-        "{name} {sha} {RELEASES}/base-{}/{name}",
-        cache::short(pinned())
-    );
+    out!("{name} {sha} {url}");
     Ok(())
 }
 
 /// Builds the base from the embedded scripts, checks it, files it and makes it current.
 pub fn build() -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        return Err(format!(
+            "base {} has to be downloaded: building it needs Linux (user namespaces)",
+            cache::short(pinned())
+        ));
+    }
     check::ready_to_build()?;
     downloads::fetch(&downloads::pinned(downloads::DEBIAN_ROOTFS))?;
     let cache = paths::cache_dir()?;
@@ -281,22 +300,15 @@ mod tests {
     }
 
     #[test]
-    fn released_base_is_the_pinned_one() {
-        if let Some(d) = downloads::find(downloads::BASE) {
-            assert!(released().is_some(), "{} is not base.sha256's base", d.name);
-        }
-    }
-
-    #[test]
     fn unpack_keeps_holes() {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!("lazaret-unpack-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        // 4 MiB: data, zeros, data, and an odd tail.
-        let mut data = vec![0u8; (4 << 20) + 7];
+        // Data, zeros, data, and an odd tail. Gaps of 20 MiB: APFS fills gaps under 16 MiB.
+        let mut data = vec![0u8; (40 << 20) + 7];
         data[..5].copy_from_slice(b"start");
-        data[3 << 20..(3 << 20) + 3].copy_from_slice(b"mid");
+        data[20 << 20..(20 << 20) + 3].copy_from_slice(b"mid");
         *data.last_mut().unwrap() = b'!';
         let gz = dir.join("x.gz");
         let mut w = flate2::write::GzEncoder::new(

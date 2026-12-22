@@ -1,7 +1,28 @@
 # Changes
 
-## Unreleased
+## 0.3.0 - 2026-12-22
 
+Upgrading from 0.2.0: no reset and no new base image are needed on Linux. `start` says so if a
+`machine.toml` still has `system-gb` and `home-gb`; `lazaret resize` replaces them.
+
+- macOS: `lazaret` runs on Macs with Apple silicon, macOS 13 or newer, with the same commands
+  and machine folders as on Linux. Machines run on Apple's Virtualization framework, and firewall
+  questions open in a window of Lazaret's own. There is a release binary, a Homebrew formula and
+  an arm64 base image. "On macOS" in the README has the differences.
+- Protected paths match in any case and Unicode form. Before, in a host folder that ignores case,
+  a guest could write `.GIT/hooks/pre-commit` and have it land in `.git/hooks`. Usual Linux
+  filesystems tell the names apart and were not affected; folders that ignore case were (ext4
+  with casefold, mounted Windows disks).
+- The host sets the guest's clock when a machine starts, after the host slept, and when the
+  host's own clock jumps.
+- The question window's buttons have the same solid colors in light and dark themes, on Linux and
+  macOS. A theme's button borders and label colors no longer make them hard to read.
+- When a guest file's name differs from a host file's only in case or Unicode form, in a folder
+  that takes them for the same, the conflict message says so.
+- `lazaret stop` waits only for the run it stopped, not for a new start of the same machine.
+- A runtime folder too long for socket paths is refused with the length that fits.
+- `make base TWICE=1` builds the base image twice and checks that both are the same. On a Mac,
+  `make base` builds it in a throwaway Lazaret machine.
 - `lazaret check` shows how firewall questions will appear: in Lazaret's window, in a zenity
   window, or only in the start terminal, and why (no desktop in this session, no window
   program, `LAZARET_DIALOG`), with what to install. It never fails the check.

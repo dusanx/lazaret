@@ -1,14 +1,19 @@
 # Pinned downloads: file name, sha256, URL. lazaret refuses anything that does not match.
 #
 # cloud-hypervisor: static VMM binary (Cloud Hypervisor v55.0)
-# vmlinux: Cloud Hypervisor's prebuilt guest kernel 7.2.8 (temporary, until Lazaret builds its own)
+# vmlinux, Image: Cloud Hypervisor's prebuilt guest kernels 7.2.8, x86_64 and arm64 (temporary,
+#   until Lazaret builds its own)
 # debian-rootfs: official Debian trixie rootfs, snapshot 2026-11-23; used only as the build
-#   environment. Its sha256 is the layer digest of Docker Hub's debian:trixie-20261123 (amd64),
-#   fetched from the registry by that digest, which never changes (anonymous token first).
-# lazaret-base: the base image this lazaret expects (build/base.sha256), gzipped, from its own
-#   GitHub release; the line comes from 'lazaret setup --pack DIR'.
+#   environment, for the arch of the computer building. Its sha256 is the layer digest of Docker
+#   Hub's debian:trixie-20261123 (amd64, arm64 v8), fetched from the registry by that digest,
+#   which never changes (anonymous token first).
+# lazaret-base: the base images this lazaret expects (build/base-ARCH.sha256), gzipped, from
+#   their own GitHub releases; the lines come from 'lazaret setup --pack DIR'.
 
 cloud-hypervisor-v55.0-static              ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59  https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static
 ch-vmlinux-x86_64-v7.2.8-20261209          d85f99f955785774eb3630523011ea625e12f07f90bffa0cdbf2fe14f3bbd090  https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261209/vmlinux-x86_64
+ch-Image-arm64-v7.2.8-20261209             a68cbb6544de85da3281cfaf51affa32b87c62cb80b56efb846c02ff98785ea4  https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261209/Image-arm64
 debian-trixie-amd64-rootfs-20261123.tar.gz 133e21d3e00f3d2179ee10bc16a86f143abd8d09d42089b8b8542a3f01c80448  https://registry-1.docker.io/v2/library/debian/blobs/sha256:133e21d3e00f3d2179ee10bc16a86f143abd8d09d42089b8b8542a3f01c80448
+debian-trixie-arm64-rootfs-20261123.tar.gz 6bf9dd8e528e8b59aba65241842ec43567ab9ff163d6d444bb4701ece0f11093  https://registry-1.docker.io/v2/library/debian/blobs/sha256:6bf9dd8e528e8b59aba65241842ec43567ab9ff163d6d444bb4701ece0f11093
 lazaret-base-87b003c88c4de43523fc0bd4376213cde5b6b60fdc5e0cf976d5a550f53ce7e6.ext4.gz d79743b499c934939114612dd663e2b9825b5b3d6bffff53cae88f23997f8fa8 https://github.com/dusanx/lazaret/releases/download/base-87b003c88c4d/lazaret-base-87b003c88c4de43523fc0bd4376213cde5b6b60fdc5e0cf976d5a550f53ce7e6.ext4.gz
+lazaret-base-arm64-ee34cc1eb805331ffa3261368698d2429d7f9f57cf9ecfa819d3aea66f30ce66.ext4.gz 5996907e5a4b816a97cc61a8015ff162a616c7d27201fb6d1eb02d5324035c9a https://github.com/dusanx/lazaret/releases/download/base-arm64-ee34cc1eb805/lazaret-base-arm64-ee34cc1eb805331ffa3261368698d2429d7f9f57cf9ecfa819d3aea66f30ce66.ext4.gz

@@ -29,16 +29,33 @@ pub fn interactive() -> bool {
 /// What shows a question as a window.
 pub enum Dialog {
     /// Our GTK 4 window (question.py), run by this python3.
+    #[cfg(not(target_os = "macos"))]
     Gtk(PathBuf),
+    #[cfg(not(target_os = "macos"))]
     Zenity(PathBuf),
+    /// Our AppKit window (question.rs): this program, run as lazaret-question.
+    #[cfg(target_os = "macos")]
+    Mac(PathBuf),
 }
 
+#[cfg(not(target_os = "macos"))]
 const QUESTION_PY: &str = include_str!("question.py");
 /// doc/logo.svg at 160 pixels: GTK reads PNG itself, SVG needs librsvg.
-const LOGO_PNG: &[u8] = include_bytes!("logo.png");
+pub const LOGO_PNG: &[u8] = include_bytes!("logo.png");
 
 /// The dialog to use, if there is a desktop: our GTK window if python3 can load GTK 4, else
 /// zenity. LAZARET_DIALOG=gtk or zenity picks one, 0 turns the dialog off.
+/// On macOS our own window; over SSH only when LAZARET_DIALOG asks for it (not 0).
+#[cfg(target_os = "macos")]
+pub fn dialog() -> Option<Dialog> {
+    let choice = std::env::var("LAZARET_DIALOG").unwrap_or_default();
+    if choice == "0" || (choice.is_empty() && std::env::var_os("SSH_CONNECTION").is_some()) {
+        return None;
+    }
+    std::env::current_exe().ok().map(Dialog::Mac)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn dialog() -> Option<Dialog> {
     let set = |v: &str| std::env::var_os(v).is_some_and(|s| !s.is_empty());
     if !(set("WAYLAND_DISPLAY") || set("DISPLAY")) {
@@ -68,6 +85,7 @@ pub fn dialog() -> Option<Dialog> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn find(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(program))
@@ -96,6 +114,7 @@ struct Open {
 impl Open {
     fn new(dialog: &Dialog, machine: &str, host: &str, hours: u64) -> Option<Open> {
         let mut cmd = match dialog {
+            #[cfg(not(target_os = "macos"))]
             Dialog::Gtk(python) => {
                 let mut cmd = Command::new(python);
                 cmd.args(["-I", "-c", QUESTION_PY, machine, host])
@@ -103,6 +122,7 @@ impl Open {
                     .arg(ASK_TIMEOUT.as_secs().to_string());
                 cmd
             }
+            #[cfg(not(target_os = "macos"))]
             Dialog::Zenity(zenity) => {
                 let mut cmd = Command::new(zenity);
                 cmd.args(["--question", "--switch", "--no-markup", "--width=480"])
@@ -117,9 +137,22 @@ impl Open {
                 }
                 cmd
             }
+            #[cfg(target_os = "macos")]
+            Dialog::Mac(lazaret) => {
+                use std::os::unix::process::CommandExt;
+                let mut cmd = Command::new(lazaret);
+                cmd.arg0(crate::question::NAME)
+                    .args([machine, host])
+                    .arg(hours.to_string())
+                    .arg(ASK_TIMEOUT.as_secs().to_string());
+                cmd
+            }
         };
         crate::secrets::scrub(&mut cmd);
+        #[cfg(not(target_os = "macos"))]
         let gtk = matches!(dialog, Dialog::Gtk(_));
+        #[cfg(target_os = "macos")]
+        let gtk = false;
         let mut child = cmd
             .stdin(if gtk { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
@@ -144,7 +177,7 @@ impl Open {
         if let Some(mut stdout) = self.child.stdout.take() {
             let _ = stdout.read_to_string(&mut out);
         }
-        // The GTK window prints the key itself, with + for every new name; zenity the label.
+        // Our windows print the key itself, with + for every new name; zenity the label.
         let out = out.trim();
         let (key, all) = match out.as_bytes() {
             [k] => (Some(*k), false),
