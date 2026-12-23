@@ -6,7 +6,10 @@
 
 Lazaret is a sandbox for coding agents like Claude Code, and for anything else you would rather
 not run directly on your machine. Programs run inside a small Linux VM, and Lazaret controls
-what crosses the boundary: network, credentials and files.
+what crosses the boundary: network, credentials and files. It works on Linux (x86_64) and on
+Macs with Apple silicon.
+
+Website: [lazaret-vm.org](https://lazaret-vm.org)
 
 https://github.com/user-attachments/assets/5f10fa5a-dff7-4139-9385-b262d16343d4
 
@@ -79,11 +82,10 @@ is inspected.
 
 ## Try it
 
-You need Linux on x86_64 with KVM, or macOS 13 or newer on Apple silicon. `lazaret` is a single
-command; get it one of these ways.
+You need Linux 6.8 or newer on x86_64 with KVM, or macOS 13 or newer on Apple silicon.
+`lazaret` is a single command; get it one of these ways.
 
-**Download it** from the [latest release](https://github.com/dusanx/lazaret/releases/latest)
-(the Linux one runs on glibc 2.28 and newer: Debian 10, Ubuntu 20.04, RHEL 8 and later):
+**Download it** from the [latest release](https://github.com/dusanx/lazaret/releases/latest):
 
 ```
 # Linux:
@@ -222,6 +224,35 @@ stays with its last output until you close it. The file can be a script (executa
 mkdir -p ~/.config/lazaret                                 # inside the guest
 printf 'cd ~/my-project && npm run dev\n' > ~/.config/lazaret/boot
 ```
+
+### Docker
+
+Docker isn't in the base, but it runs if you install it. The guest's kernel has no netfilter, so
+Docker's own networking stays off and containers share the guest's network (`--network host`):
+
+```
+sudo apt-get update && sudo apt-get install -y docker.io
+sudo mount -t cgroup2 none /sys/fs/cgroup
+sudo -E dockerd --data-root /home/user/docker --bridge=none --iptables=false &
+sudo docker run --rm --network host hello-world
+```
+
+Images come through the gateway, so the firewall asks about Docker Hub's domains the first time.
+Programs in containers need the proxy settings to get out. This gives them to every container and
+build:
+
+```
+sudo mkdir -p /root/.docker
+sudo tee /root/.docker/config.json <<'EOF'
+{"proxies": {"default": {"httpProxy": "http://127.0.0.1:3128",
+  "httpsProxy": "http://127.0.0.1:3128", "noProxy": "localhost,127.0.0.1"}}}
+EOF
+```
+
+`docker build` needs `--network host` too. Docker networks can't be created, so containers can't
+find each other by name. Images live in `/home` and survive `lazaret reset`; the package and
+`config.json` don't. To start the daemon with the machine, put the `mount` and `dockerd` lines in
+the boot file ([above](#running-something-at-every-start)), without the `&`.
 
 ## Network
 
