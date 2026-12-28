@@ -19,11 +19,6 @@ The name comes from the lazaretto, the harbour quarantine station where ships an
 held and inspected before anything entered port. The VM is the quarantine, and what leaves it
 is inspected.
 
-> **Status: early, but in daily use.** The author runs Claude Code in it every day: terminals,
-> synced folders, ports, the network gateway and its firewall all work, and the agent's token,
-> once bound, stays out of the VM ([Credentials](#credentials)). Expect the machine folder layout
-> to change. Synced folders also sync deletes, so keep your own backups of the folders you sync.
-
 ## What works today
 
 - The VM boots in well under a second and has **no network card**. It runs on Cloud
@@ -47,6 +42,7 @@ is inspected.
   logs each request with its token count.
 - Host folders synced into the guest, both ways. Guest changes to files that would run code on
   the host, like `.git/hooks` or `.claude/settings.json`, are held until you review them.
+  Deletes sync too, so keep backups.
 - Guest terminal output is filtered. Colours and cursor movement pass; notifications, links,
   window titles and other escapes that reach outside the terminal are dropped.
   `LAZARET_FILTER_LOG=<file>` records what was dropped.

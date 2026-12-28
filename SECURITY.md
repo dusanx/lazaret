@@ -2,11 +2,6 @@
 
 Lazaret is a security tool, so reports about it are especially welcome.
 
-## Status
-
-Lazaret is early software. Known gaps are listed in the README; please don't report those as
-vulnerabilities, but do tell us if you find a way they are worse than described.
-
 ## Reporting a vulnerability
 
 Please report privately, not in a public issue:
@@ -17,6 +12,9 @@ Please report privately, not in a public issue:
 Include what you did, what happened, and what you expected, ideally with a small reproduction.
 You will get an acknowledgement, and a fix or an explanation, as soon as possible. Once a fix
 is released, we are happy to credit you if you want.
+
+Known gaps are listed in the README; please don't report those as vulnerabilities, but do tell us
+if you find a way they are worse than described.
 
 ## Scope
 
