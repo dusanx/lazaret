@@ -165,8 +165,8 @@ folders and files in `~/.cache/lazaret`, `~/.local/share/lazaret` and `~/.config
   The copy follows `lazaret` when it changes.
 - If a browser downloaded `lazaret`, macOS blocks it at first: `xattr -d com.apple.quarantine
   lazaret` lets it run. `curl` downloads don't need this.
-- `lazaret` downloads the base image: building it needs Linux. From a checkout, `make base`
-  builds it in a throwaway Lazaret machine instead, to check the download.
+- `lazaret setup --build` works only on Linux. To build the base image yourself on a Mac and
+  check the download, run `make base` in a checkout: it builds in a throwaway Lazaret machine.
 - Nested VMs (`nested = true`) need an M3 or newer and macOS 15 or newer.
 - Firewall questions open in Lazaret's own window, no Python needed. Over SSH there is no
   window, as it would show on a screen nobody is looking at; `LAZARET_DIALOG=1` shows it anyway.

@@ -25,8 +25,9 @@ help:
 	@echo "                 (TWICE=1: build it twice, check the sha256 matches)"
 	@echo "  make test       formatting, lints, unit tests, script checks"
 	@echo "  make release-binary  the release build (glibc 2.28, same bytes everywhere), its sha256"
-	@echo "  make clean      remove built images (keeps downloads, bases and machines)"
-	@echo "  make distclean  remove everything in $(LAZARET_CACHE) (machines are kept)"
+	@echo "  make clean      remove everything built, with all of $(CARGO_TARGET)"
+	@echo "                 (keeps downloads, bases and machines)"
+	@echo "  make distclean  the same, and everything in $(LAZARET_CACHE) (machines are kept)"
 	@echo
 	@echo "Then run machines with $(CLI) (see its --help)."
 	@echo "Build files live in $(LAZARET_CACHE) (set LAZARET_CACHE to change)."
@@ -64,7 +65,9 @@ $(CLI): $(RUST_SOURCES)
 	@touch $@
 
 clean:
-	@scripts/clean.sh images
+	@$(RUST_CHECK)
+	@scripts/clean.sh built
 
 distclean:
+	@$(RUST_CHECK)
 	@scripts/clean.sh all
